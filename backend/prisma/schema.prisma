@@ -1,0 +1,165 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+// ==========================================
+// CORE MODELS
+// ==========================================
+
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  phone     String?
+  password  String
+  role      Role
+  schoolId  String?
+  tutorId   String?  @unique // Links to Tutor for TEACHER role
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  school    School?  @relation("SchoolUsers", fields: [schoolId], references: [id], onDelete: Cascade)
+  tutor     Tutor?   @relation(fields: [tutorId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  action     String
+  actorId    String
+  actorRole  String
+  actorEmail String
+  entity     String
+  entityId   String
+  metadata   Json?
+  createdAt  DateTime @default(now())
+}
+
+model School {
+  id              String   @id @default(uuid())
+  name            String
+  code            String   @unique
+  isChainedSchool Boolean  @default(false)
+  address         String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  district        String?
+  pincode         String?
+  studentCount    Int?
+  educationBoard  String?
+  
+  users   User[]   @relation("SchoolUsers")
+  grades  Grade[]
+  tutors  Tutor[]
+}
+
+enum Role {
+  SUPERADMIN
+  SCHOOL_ADMIN
+  TEACHER
+}
+
+// ==========================================
+// ACADEMIC STRUCTURE
+// ==========================================
+
+model Grade {
+  id        String   @id @default(uuid())
+  name      String
+  schoolId  String
+  order     Int
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  sections  Section[]
+  
+  @@unique([schoolId, name])
+}
+
+model Section {
+  id           String   @id @default(uuid())
+  name         String
+  gradeId      String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  
+  grade            Grade                  @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subjects         SectionSubject[]
+  classTutors      ClassTutorAssignment[] // Multiple class tutors per section
+  
+  @@unique([gradeId, name])
+}
+
+model SectionSubject {
+  id        String   @id @default(uuid())
+  name      String
+  sectionId String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  section          Section                  @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  tutorAssignments TutorSubjectAssignment[] // Multiple tutors can teach this subject
+  
+  @@unique([sectionId, name])
+}
+
+// ==========================================
+// TUTOR & ASSIGNMENTS
+// ==========================================
+
+model Tutor {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  phone     String
+  schoolId  String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  school              School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classTutorSections  ClassTutorAssignment[]   // Sections where this tutor is a class tutor
+  subjectAssignments  TutorSubjectAssignment[] // Subjects this tutor teaches
+  user                User?                    // Linked User account for login
+}
+
+// NEW: Many-to-many relationship for class tutors
+// One tutor can be class tutor of multiple sections
+// One section can have multiple class tutors
+model ClassTutorAssignment {
+  id        String   @id @default(uuid())
+  tutorId   String
+  sectionId String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  tutor   Tutor   @relation(fields: [tutorId], references: [id], onDelete: Cascade)
+  section Section @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  
+  @@unique([tutorId, sectionId]) // Prevent duplicate assignments
+}
+
+// Multiple tutors can be assigned to teach subjects
+model TutorSubjectAssignment {
+  id               String   @id @default(uuid())
+  tutorId          String
+  sectionSubjectId String
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  tutor          Tutor          @relation(fields: [tutorId], references: [id], onDelete: Cascade)
+  sectionSubject SectionSubject @relation(fields: [sectionSubjectId], references: [id], onDelete: Cascade)
+  
+  @@unique([tutorId, sectionSubjectId])
+}
