@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus, ChevronDown, ArrowLeft, Users } from "lucide-react";
+import { Plus, ChevronDown, ChevronUp, Users } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
@@ -11,17 +11,19 @@ interface School {
   code: string;
   district?: string;
   isChainedSchool?: boolean;
+  isActive?: boolean;
   studentCount?: number;
   educationBoard?: string;
 }
 
-interface Subject {
+interface SubjectTutor {
   id: string;
   name: string;
+  gradeSubjectId?: string;
   tutor?: { id: string; name: string } | null;
+  tutors?: { id: string; name: string }[];
 }
 
-// UPDATED: ClassTutor now includes assignmentId for multiple tutors
 interface ClassTutor {
   assignmentId?: string;
   id: string;
@@ -32,17 +34,16 @@ interface ClassTutor {
 interface Section {
   id: string;
   name: string;
-  // NEW: Array of class tutors
+  subjects?: SubjectTutor[];
   classTutors?: ClassTutor[];
-  // BACKWARD COMPAT: Single class tutor (first one)
   classTutor?: { id: string; name: string } | null;
-  subjects: Subject[];
 }
 
 interface Grade {
   id: string;
   name: string;
   order: number;
+  subjects?: SubjectTutor[];
   sections: Section[];
 }
 
@@ -94,25 +95,35 @@ export default function SchoolDashboard() {
     }
   }, [schoolId]);
 
-  // Helper to get class tutors display text
-  const getClassTutorsDisplay = (section: Section) => {
-    // NEW: Check for classTutors array first
+  const getClassTutorDisplay = (section: Section) => {
     if (section.classTutors && section.classTutors.length > 0) {
-      if (section.classTutors.length === 1) {
-        return section.classTutors[0].name;
-      }
-      return `${section.classTutors.length} Tutors`;
+      return section.classTutors.map(t => t.name).join(", ");
     }
-    // BACKWARD COMPAT: Fall back to single classTutor
     if (section.classTutor) {
       return section.classTutor.name;
     }
     return "No Class Tutor";
   };
 
-  // Helper to check if section has class tutors
-  const hasClassTutors = (section: Section) => {
+  const hasClassTutor = (section: Section) => {
     return (section.classTutors && section.classTutors.length > 0) || section.classTutor;
+  };
+
+  const toggleSection = (sectionId: string) => {
+    setExpandedSections(prev => ({
+      ...prev,
+      [sectionId]: !prev[sectionId]
+    }));
+  };
+
+  const getSubjectTutorName = (subject: SubjectTutor) => {
+    if (subject.tutor) {
+      return subject.tutor.name;
+    }
+    if (subject.tutors && subject.tutors.length > 0) {
+      return subject.tutors[0].name;
+    }
+    return "Unassigned";
   };
 
   if (loading) {
@@ -149,207 +160,165 @@ export default function SchoolDashboard() {
         ))}
       </div>
 
-      {/* Header */}
-      <header className="bg-white border-b border-gray-200 px-6 py-4">
-        <div className="mx-auto max-w-5xl flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => router.push("/superadmin/dashboard")}
-              className="inline-flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back
-            </button>
+      {/* Dark Header */}
+      <header className="bg-gray-900 text-white">
+        <div className="mx-auto max-w-6xl px-6 py-5 sm:px-8">
+          <div className="flex items-center justify-between">
+            {/* Left: School Info */}
             <div>
-              <h1 className="text-xl font-semibold text-gray-900">{school?.name || "School"}</h1>
-              <p className="text-sm text-gray-500">
-                {school?.educationBoard && `${school.educationBoard} • `}
-                {school?.district && `${school.district} • `}
-                {school?.isChainedSchool && "Chain School"}
+              <div className="flex items-center gap-3 mb-1">
+                <h1 className="text-xl font-bold">{school?.name || "School"}</h1>
+                {school?.isActive !== false && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-green-500/20 px-2.5 py-0.5 text-xs font-medium text-green-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-green-400"></span>
+                    Active
+                  </span>
+                )}
+              </div>
+              <p className="text-sm text-gray-400">
+                {[
+                  school?.educationBoard,
+                  school?.district,
+                  school?.isChainedSchool ? "Chain School" : null
+                ].filter(Boolean).join(" • ")}
               </p>
             </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {school?.code && (
-              <span className="inline-flex rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-900">
-                {school.code}
-              </span>
-            )}
-            {school?.isChainedSchool && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-700"></span>
-                Active
-              </span>
-            )}
+
+            {/* Right: Action Buttons */}
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => router.push(`/superadmin/school/${schoolId}/classes`)}
+                className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors"
+              >
+                <Plus className="h-4 w-4" />
+                Classes Management
+              </button>
+              <button
+                onClick={() => router.push(`/superadmin/school/${schoolId}/tutors`)}
+                className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors"
+              >
+                <Plus className="h-4 w-4" />
+                Tutors Management
+              </button>
+              <button
+                onClick={() => router.push(`/superadmin/school/${schoolId}/assign-tutors`)}
+                className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors"
+              >
+                <Users className="h-4 w-4" />
+                Tutor Assignments
+              </button>
+            </div>
           </div>
         </div>
       </header>
 
-      {/* Main Container */}
-      <div className="mx-auto max-w-5xl px-6 py-6 sm:px-8 sm:py-10">
-        {/* Navigation Buttons */}
-        <div className="mb-8 flex flex-wrap gap-3">
-          <button
-            onClick={() => router.push(`/superadmin/school/${schoolId}/classes`)}
-            className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Classes Management</span>
-          </button>
-          <button
-            onClick={() => router.push(`/superadmin/school/${schoolId}/tutors`)}
-            className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Tutors Management</span>
-          </button>
-          <button
-            onClick={() => router.push(`/superadmin/school/${schoolId}/class-tutors`)}
-            className="inline-flex items-center gap-2 rounded-full bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-indigo-700"
-          >
-            <Users className="h-4 w-4" />
-            <span>Class Tutor Assignments</span>
-          </button>
-          <button
-            onClick={() => router.push(`/superadmin/school/${schoolId}/assign-tutors`)}
-            className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
-          >
-            <span>👤</span>
-            <span>Subject Assignments</span>
-          </button>
-        </div>
+      {/* Main Content */}
+      <div className="mx-auto max-w-6xl px-6 py-8 sm:px-8">
+        {/* Section Title */}
+        <h2 className="text-2xl font-bold text-gray-900 mb-6">Classes & Sections</h2>
 
         {/* Stats Cards */}
-        <div className="mb-8">
-          <h2 className="text-2xl font-bold text-gray-900 mb-4">Classes & Sections</h2>
-          <div className="flex flex-wrap gap-3">
-            <div className="rounded-lg bg-white border border-gray-200 px-4 py-3 shadow-sm">
-              <p className="text-xs font-medium text-gray-500 mb-1">Total Classes</p>
-              <p className="text-lg font-bold text-gray-900">{stats.totalClasses}</p>
-            </div>
-            <div className="rounded-lg bg-white border border-gray-200 px-4 py-3 shadow-sm">
-              <p className="text-xs font-medium text-gray-500 mb-1">Total Sections</p>
-              <p className="text-lg font-bold text-gray-900">{stats.totalSections}</p>
-            </div>
-            <div className="rounded-lg bg-white border border-gray-200 px-4 py-3 shadow-sm">
-              <p className="text-xs font-medium text-gray-500 mb-1">Total Tutors</p>
-              <p className="text-lg font-bold text-gray-900">{stats.totalTutors}</p>
-            </div>
+        <div className="flex gap-4 mb-8">
+          <div className="bg-white rounded-xl border border-gray-200 px-6 py-4 shadow-sm">
+            <p className="text-sm text-gray-500 mb-1">Total Classes</p>
+            <p className="text-2xl font-bold text-gray-900">{stats.totalClasses}</p>
+          </div>
+          <div className="bg-white rounded-xl border border-gray-200 px-6 py-4 shadow-sm">
+            <p className="text-sm text-gray-500 mb-1">Total Sections</p>
+            <p className="text-2xl font-bold text-gray-900">{stats.totalSections}</p>
           </div>
         </div>
 
-        {/* Classes & Sections Grid */}
+        {/* Grades Grid */}
         {grades.length > 0 ? (
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {grades.map((grade) => (
-              <div key={grade.id} className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-                <div className="mb-4 flex items-center justify-between">
-                  <h3 className="text-base font-semibold text-gray-900">{grade.name}</h3>
-                  <span className="rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-xs font-medium text-gray-600">
+              <div
+                key={grade.id}
+                className="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm"
+              >
+                {/* Grade Header */}
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-lg font-semibold text-gray-900">{grade.name}</h3>
+                  <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-600">
                     {grade.sections.length} Sections
                   </span>
                 </div>
 
-                {grade.sections.map((section) => {
-                  const sectionKey = `grade-${grade.id}-${section.name}`;
-                  const isExpanded = expandedSections[sectionKey];
-                  const classTutorsDisplay = getClassTutorsDisplay(section);
-                  const hasMultipleTutors = section.classTutors && section.classTutors.length > 1;
+                {/* Sections List */}
+                <div className="space-y-2">
+                  {grade.sections.map((section) => {
+                    const isExpanded = expandedSections[section.id];
+                    const sectionSubjects = section.subjects || [];
 
-                  return (
-                    <div key={section.id} className="mb-3">
-                      <button
-                        onClick={() =>
-                          setExpandedSections({
-                            ...expandedSections,
-                            [sectionKey]: !isExpanded,
-                          })
-                        }
-                        className="w-full rounded-lg bg-gray-50 p-3 text-left hover:bg-gray-100 transition-colors"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <div className="flex h-7 w-7 items-center justify-center rounded-full border border-gray-300 bg-white text-xs font-medium text-gray-900">
+                    return (
+                      <div key={section.id}>
+                        {/* Section Row */}
+                        <button
+                          onClick={() => toggleSection(section.id)}
+                          className="w-full flex items-center justify-between rounded-xl bg-gray-50 hover:bg-gray-100 p-3 transition-colors"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white border border-gray-200 text-sm font-medium text-gray-700">
                               {section.name}
                             </div>
-                            <div className="flex flex-col">
-                              <p className="text-xs text-gray-500">
-                                {hasMultipleTutors ? "Class Tutors" : "Class Tutor"}
+                            <div className="text-left">
+                              <p className="text-xs text-gray-500">Section</p>
+                              <p className={`text-sm font-medium ${hasClassTutor(section) ? "text-gray-900" : "text-gray-400"}`}>
+                                {getClassTutorDisplay(section)}
                               </p>
-                              <div className="flex items-center gap-1">
-                                <p className={`text-sm font-medium ${hasClassTutors(section) ? "text-gray-900" : "text-gray-400"}`}>
-                                  {classTutorsDisplay}
-                                </p>
-                                {hasMultipleTutors && (
-                                  <span className="inline-flex items-center justify-center h-4 w-4 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold">
-                                    {section.classTutors!.length}
-                                  </span>
-                                )}
-                              </div>
                             </div>
                           </div>
-                          <ChevronDown
-                            className={`h-5 w-5 text-gray-500 transition-transform ${isExpanded ? "rotate-180" : ""}`}
-                          />
-                        </div>
-                      </button>
-
-                      {isExpanded && (
-                        <div className="mt-2 ml-3 pl-3 border-l-2 border-gray-200">
-                          {/* Show all class tutors if multiple */}
-                          {section.classTutors && section.classTutors.length > 0 && (
-                            <div className="mb-3">
-                              <p className="text-xs text-gray-500 mb-2">Class Tutors</p>
-                              <div className="flex flex-wrap gap-1.5">
-                                {section.classTutors.map((tutor) => (
-                                  <div
-                                    key={tutor.assignmentId || tutor.id}
-                                    className="rounded-lg bg-indigo-50 px-2.5 py-1.5 border border-indigo-200"
-                                  >
-                                    <p className="text-xs text-indigo-700 font-medium">{tutor.name}</p>
-                                    {tutor.email && (
-                                      <p className="text-[10px] text-indigo-500">{tutor.email}</p>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
+                          {isExpanded ? (
+                            <ChevronUp className="h-5 w-5 text-gray-400" />
+                          ) : (
+                            <ChevronDown className="h-5 w-5 text-gray-400" />
                           )}
+                        </button>
 
-                          {/* Subjects */}
-                          <p className="text-xs text-gray-500 mb-2">Subjects</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {section.subjects.length > 0 ? (
-                              section.subjects.map((subject) => (
+                        {/* Expanded Subjects */}
+                        {isExpanded && sectionSubjects.length > 0 && (
+                          <div className="mt-2 ml-4 pl-4 border-l-2 border-gray-200">
+                            <p className="text-xs text-gray-500 mb-2">Subjects</p>
+                            <div className="flex flex-wrap gap-2">
+                              {sectionSubjects.map((subject) => (
                                 <div
                                   key={subject.id}
-                                  className="rounded-lg bg-gray-50 px-2.5 py-1.5 border border-gray-200"
+                                  className="bg-gray-100 rounded-lg px-3 py-2 min-w-[100px]"
                                 >
-                                  <p className="text-xs text-gray-600 font-medium">{subject.name}</p>
-                                  <p className="text-xs text-gray-500">{subject.tutor?.name || "Unassigned"}</p>
+                                  <p className="text-sm font-medium text-gray-900">{subject.name}</p>
+                                  <p className="text-xs text-gray-500">{getSubjectTutorName(subject)}</p>
                                 </div>
-                              ))
-                            ) : (
-                              <p className="text-xs text-gray-400">No subjects assigned</p>
-                            )}
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        )}
+
+                        {isExpanded && sectionSubjects.length === 0 && (
+                          <div className="mt-2 ml-4 pl-4 border-l-2 border-gray-200">
+                            <p className="text-xs text-gray-400 italic">No subjects assigned</p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ))}
           </div>
         ) : (
-          <div className="rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 p-8 text-center">
-            <p className="text-sm text-gray-500">No classes created yet</p>
+          <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center">
+            <div className="mx-auto h-12 w-12 rounded-full bg-gray-100 flex items-center justify-center mb-4">
+              <Plus className="h-6 w-6 text-gray-400" />
+            </div>
+            <h3 className="text-lg font-semibold text-gray-900 mb-2">No Classes Yet</h3>
+            <p className="text-gray-500 mb-4">Start by creating your first class</p>
             <button
               onClick={() => router.push(`/superadmin/school/${schoolId}/classes`)}
-              className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-gray-900 hover:text-gray-700"
+              className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
             >
               <Plus className="h-4 w-4" />
-              Create your first class
+              Create First Class
             </button>
           </div>
         )}

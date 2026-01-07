@@ -6,7 +6,9 @@ import bcrypt from "bcrypt";
 
 const generateTempPassword = () => Math.random().toString(36).slice(-8);
 
-/* ================= CREATE TUTOR ================= */
+/**
+ * CREATE TUTOR
+ */
 export const createTutor: RequestHandler = async (req, res) => {
   try {
     const { schoolId } = req.params;
@@ -61,7 +63,7 @@ export const createTutor: RequestHandler = async (req, res) => {
       actorEmail: req.user!.email,
       entity: "Tutor",
       entityId: result.tutor.id,
-      metadata:{ tutorName: result.tutor.name, tutorEmail: result.tutor.email, schoolId },
+      metadata: { tutorName: result.tutor.name, tutorEmail: result.tutor.email, schoolId },
     });
 
     res.status(201).json({
@@ -79,11 +81,9 @@ export const createTutor: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= LIST TUTORS ================= */
 /**
- * Returns tutors list. 
- * Use ?simple=true for dropdown (returns only id, name)
- * UPDATED: Now uses classTutorSections relation for multiple class tutor assignments
+ * LIST TUTORS
+ * Returns tutors with their section-level subject assignments
  */
 export const listTutors: RequestHandler = async (req, res) => {
   try {
@@ -94,8 +94,8 @@ export const listTutors: RequestHandler = async (req, res) => {
     if (isActive !== undefined) where.isActive = isActive === "true";
     if (search) {
       where.OR = [
-        { name: { contains: search as string } },
-        { email: { contains: search as string } },
+        { name: { contains: search as string, mode: 'insensitive' } },
+        { email: { contains: search as string, mode: 'insensitive' } },
       ];
     }
 
@@ -113,10 +113,9 @@ export const listTutors: RequestHandler = async (req, res) => {
     const tutors = await prisma.tutor.findMany({
       where,
       include: {
-        // NEW: Use junction table for class tutor assignments
         classTutorSections: {
           where: { isActive: true },
-          include: { 
+          include: {
             section: {
               include: {
                 grade: { select: { id: true, name: true } },
@@ -124,34 +123,61 @@ export const listTutors: RequestHandler = async (req, res) => {
             },
           },
         },
+        // Subject assignments (per section)
+        subjectAssignments: {
+          where: { isActive: true },
+          include: {
+            sectionSubject: {
+              include: {
+                gradeSubject: true,
+                section: {
+                  include: { grade: { select: { id: true, name: true } } },
+                },
+              },
+            },
+          },
+        },
         _count: {
           select: {
             subjectAssignments: { where: { isActive: true } },
-            classTutorSections: { where: { isActive: true } }, // NEW
+            classTutorSections: { where: { isActive: true } },
           },
         },
       },
       orderBy: { createdAt: "desc" },
     });
 
-    const tutorsWithSummary = tutors.map((tutor) => ({
-      id: tutor.id,
-      name: tutor.name,
-      email: tutor.email,
-      phone: tutor.phone,
-      isActive: tutor.isActive,
-      createdAt: tutor.createdAt,
-      // NEW: Return array of class tutor sections
-      classTutorOf: tutor.classTutorSections.map((cta) => ({
-        assignmentId: cta.id,
-        sectionId: cta.section.id,
-        sectionName: cta.section.name,
-        gradeId: cta.section.grade.id,
-        gradeName: cta.section.grade.name,
-      })),
-      subjectAssignmentsCount: tutor._count.subjectAssignments,
-      classTutorAssignmentsCount: tutor._count.classTutorSections, // NEW
-    }));
+    const tutorsWithSummary = tutors.map((tutor) => {
+      // Group subject assignments by "Grade:::Section"
+      const assignmentsBySection: Record<string, string[]> = {};
+      tutor.subjectAssignments.forEach(a => {
+        const key = `${a.sectionSubject.section.grade.name}:::${a.sectionSubject.section.name}`;
+        if (!assignmentsBySection[key]) {
+          assignmentsBySection[key] = [];
+        }
+        assignmentsBySection[key].push(a.sectionSubject.gradeSubject.name);
+      });
+
+      return {
+        id: tutor.id,
+        name: tutor.name,
+        email: tutor.email,
+        phone: tutor.phone,
+        isActive: tutor.isActive,
+        createdAt: tutor.createdAt,
+        classTutorOf: tutor.classTutorSections.map((cta) => ({
+          assignmentId: cta.id,
+          sectionId: cta.section.id,
+          sectionName: cta.section.name,
+          gradeId: cta.section.grade.id,
+          gradeName: cta.section.grade.name,
+        })),
+        // Assignments grouped by section
+        assignments: assignmentsBySection,
+        subjectAssignmentsCount: tutor._count.subjectAssignments,
+        classTutorAssignmentsCount: tutor._count.classTutorSections,
+      };
+    });
 
     res.json(tutorsWithSummary);
   } catch (error) {
@@ -160,7 +186,9 @@ export const listTutors: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= GET TUTOR BY ID ================= */
+/**
+ * GET TUTOR BY ID
+ */
 export const getTutor: RequestHandler = async (req, res) => {
   try {
     const { tutorId } = req.params;
@@ -169,10 +197,9 @@ export const getTutor: RequestHandler = async (req, res) => {
       where: { id: tutorId },
       include: {
         school: { select: { id: true, name: true, code: true } },
-        // NEW: Use junction table for class tutor assignments
         classTutorSections: {
           where: { isActive: true },
-          include: { 
+          include: {
             section: {
               include: {
                 grade: { select: { id: true, name: true } },
@@ -185,6 +212,7 @@ export const getTutor: RequestHandler = async (req, res) => {
           include: {
             sectionSubject: {
               include: {
+                gradeSubject: true,
                 section: {
                   include: { grade: { select: { id: true, name: true } } },
                 },
@@ -199,15 +227,14 @@ export const getTutor: RequestHandler = async (req, res) => {
       return res.status(404).json({ message: "Tutor not found" });
     }
 
-    // Group subject assignments by grade-section
-    const assignmentsGrouped: Record<string, string[]> = {};
+    // Group subject assignments by "Grade:::Section"
+    const assignmentsBySection: Record<string, string[]> = {};
     tutor.subjectAssignments.forEach(a => {
-      const section = a.sectionSubject.section;
-      const key = `${section.grade.name}-${section.name}`;
-      if (!assignmentsGrouped[key]) {
-        assignmentsGrouped[key] = [];
+      const key = `${a.sectionSubject.section.grade.name}:::${a.sectionSubject.section.name}`;
+      if (!assignmentsBySection[key]) {
+        assignmentsBySection[key] = [];
       }
-      assignmentsGrouped[key].push(a.sectionSubject.name);
+      assignmentsBySection[key].push(a.sectionSubject.gradeSubject.name);
     });
 
     res.json({
@@ -217,7 +244,6 @@ export const getTutor: RequestHandler = async (req, res) => {
       phone: tutor.phone,
       isActive: tutor.isActive,
       school: tutor.school,
-      // NEW: Return array of class tutor sections
       classTutorOf: tutor.classTutorSections.map(cta => ({
         assignmentId: cta.id,
         sectionId: cta.section.id,
@@ -225,9 +251,9 @@ export const getTutor: RequestHandler = async (req, res) => {
         gradeId: cta.section.grade.id,
         gradeName: cta.section.grade.name,
       })),
-      assignments: assignmentsGrouped,
+      assignments: assignmentsBySection,
       assignmentsCount: tutor.subjectAssignments.length,
-      classTutorAssignmentsCount: tutor.classTutorSections.length, // NEW
+      classTutorAssignmentsCount: tutor.classTutorSections.length,
     });
   } catch (error) {
     console.error("Get tutor error:", error);
@@ -235,7 +261,9 @@ export const getTutor: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= UPDATE TUTOR ================= */
+/**
+ * UPDATE TUTOR
+ */
 export const updateTutor: RequestHandler = async (req, res) => {
   try {
     const { tutorId } = req.params;
@@ -284,7 +312,7 @@ export const updateTutor: RequestHandler = async (req, res) => {
       actorEmail: req.user!.email,
       entity: "Tutor",
       entityId: result.id,
-      metadata:{ changes: { name, email, phone, isActive } },
+      metadata: { changes: { name, email, phone, isActive } },
     });
 
     res.json(result);
@@ -294,23 +322,25 @@ export const updateTutor: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= DELETE TUTOR ================= */
+/**
+ * DELETE TUTOR
+ */
 export const deleteTutor: RequestHandler = async (req, res) => {
   try {
     const { tutorId } = req.params;
 
-    const tutor = await prisma.tutor.findUnique({ 
+    const tutor = await prisma.tutor.findUnique({
       where: { id: tutorId },
-      include: { 
-        _count: { 
-          select: { 
-            subjectAssignments: true, 
-            classTutorSections: true, // NEW: Use junction table
-          } 
-        } 
+      include: {
+        _count: {
+          select: {
+            subjectAssignments: true,
+            classTutorSections: true,
+          }
+        }
       },
     });
-    
+
     if (!tutor) {
       return res.status(404).json({ message: "Tutor not found" });
     }
@@ -318,7 +348,7 @@ export const deleteTutor: RequestHandler = async (req, res) => {
     if (tutor._count.subjectAssignments > 0 || tutor._count.classTutorSections > 0) {
       const { force } = req.query;
       if (force !== "true") {
-        return res.status(400).json({ 
+        return res.status(400).json({
           message: `Tutor has ${tutor._count.subjectAssignments} subject assignments and is class tutor for ${tutor._count.classTutorSections} sections. Use ?force=true to delete anyway.`,
           hasAssignments: true,
         });
@@ -344,7 +374,9 @@ export const deleteTutor: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= RESET TUTOR PASSWORD ================= */
+/**
+ * RESET TUTOR PASSWORD
+ */
 export const resetTutorPassword: RequestHandler = async (req, res) => {
   try {
     const { tutorId } = req.params;
@@ -374,7 +406,7 @@ export const resetTutorPassword: RequestHandler = async (req, res) => {
       actorEmail: req.user!.email,
       entity: "Tutor",
       entityId: tutorId,
-      metadata:{ tutorEmail: tutor.email },
+      metadata: { tutorEmail: tutor.email },
     });
 
     res.json({

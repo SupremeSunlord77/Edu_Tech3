@@ -2,17 +2,30 @@ import { Router } from "express";
 import { authenticate } from "../middleware/auth.middleware";
 import { requireRole } from "../middleware/role.middleware";
 import {
+  // Grade CRUD
   createGrade,
   listGrades,
   getGrade,
   updateGrade,
   deleteGrade,
+
+  // Section management
   addSection,
   updateSection,
   deleteSection,
-  updateSectionSubjects,
+
+  // Grade-level subject management (Master List)
+  addSubjectToGrade,
+  deleteSubjectFromGrade,
+  getGradeSubjects,
+
+  // Section-level subject management
   addSubjectToSection,
-  deleteSubjectFromSection,
+  removeSubjectFromSection,
+  getSectionSubjects,
+  updateSectionSubjects,
+
+  // School-wide subjects
   getSchoolSubjects,
 } from "../controllers/grade.controller";
 
@@ -20,16 +33,19 @@ const router = Router({ mergeParams: true });
 
 router.use(authenticate);
 
-/* ================= GRADES ================= */
+/* =========================================================
+   GRADE CRUD
+   ========================================================= */
 
 /**
- * CREATE GRADE (with Sections and Subjects)
+ * CREATE GRADE (with master subjects and sections)
  * POST /api/v1/schools/:schoolId/grades
  * 
  * Body: {
  *   gradeName: string,
  *   order?: number,
- *   sections: [{ name: string, subjects?: string[] }]
+ *   subjects: string[],     // Master subjects for the grade
+ *   sections: [{ name: string, subjects?: string[] }]  // Optional subjects per section
  * }
  */
 router.post(
@@ -39,12 +55,8 @@ router.post(
 );
 
 /**
- * LIST GRADES (with Sections, Subjects & Tutors)
+ * LIST ALL GRADES (with sections and subjects)
  * GET /api/v1/schools/:schoolId/grades
- * 
- * Returns grades with sections, each section includes:
- * - classTutor info
- * - subjects with assigned tutors
  */
 router.get(
   "/",
@@ -53,7 +65,17 @@ router.get(
 );
 
 /**
- * GET GRADE BY ID
+ * GET ALL UNIQUE SUBJECTS IN SCHOOL
+ * GET /api/v1/schools/:schoolId/grades/subjects
+ */
+router.get(
+  "/subjects",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN", "TEACHER"),
+  getSchoolSubjects
+);
+
+/**
+ * GET SINGLE GRADE
  * GET /api/v1/schools/:schoolId/grades/:gradeId
  */
 router.get(
@@ -63,17 +85,8 @@ router.get(
 );
 
 /**
- * UPDATE GRADE (Basic Info Only)
+ * UPDATE GRADE (with master subjects and sections)
  * PUT /api/v1/schools/:schoolId/grades/:gradeId
- * 
- * Updates only grade's basic info (name, order, isActive)
- * Use dedicated section/subject endpoints for those operations
- * 
- * Body: {
- *   name?: string,
- *   order?: number,
- *   isActive?: boolean
- * }
  */
 router.put(
   "/:gradeId",
@@ -91,10 +104,12 @@ router.delete(
   deleteGrade
 );
 
-/* ================= SECTIONS ================= */
+/* =========================================================
+   SECTION MANAGEMENT
+   ========================================================= */
 
 /**
- * ADD SECTION TO GRADE (Append New Section)
+ * ADD SECTION TO GRADE
  * POST /api/v1/schools/:schoolId/grades/:gradeId/sections
  * 
  * Body: { name: string, subjects?: string[] }
@@ -106,78 +121,109 @@ router.post(
 );
 
 /**
- * UPDATE SECTION (Name only)
- * PUT /api/v1/schools/:schoolId/grades/sections/:sectionId
+ * UPDATE SECTION
+ * PUT /api/v1/schools/:schoolId/grades/:gradeId/sections/:sectionId
  * 
  * Body: { name: string }
  */
 router.put(
-  "/sections/:sectionId",
+  "/:gradeId/sections/:sectionId",
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
   updateSection
 );
 
 /**
  * DELETE SECTION
- * DELETE /api/v1/schools/:schoolId/grades/sections/:sectionId
+ * DELETE /api/v1/schools/:schoolId/grades/:gradeId/sections/:sectionId
  */
 router.delete(
-  "/sections/:sectionId",
+  "/:gradeId/sections/:sectionId",
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
   deleteSection
 );
 
-/* ================= SECTION SUBJECTS ================= */
+/* =========================================================
+   GRADE-LEVEL SUBJECT MANAGEMENT (Master List)
+   ========================================================= */
 
 /**
- * UPDATE SECTION SUBJECTS (Replace All)
- * PUT /api/v1/schools/:schoolId/grades/sections/:sectionId/subjects
- * 
- * Replaces all subjects in a section with the provided list
- * Body: { subjects: string[] }
- * 
- * Returns: { id, name, subjects, changes: { added, removed } }
+ * GET MASTER SUBJECTS FOR A GRADE
+ * GET /api/v1/schools/:schoolId/grades/:gradeId/subjects
  */
-router.put(
-  "/sections/:sectionId/subjects",
-  requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
-  updateSectionSubjects
+router.get(
+  "/:gradeId/subjects",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN", "TEACHER"),
+  getGradeSubjects
 );
 
 /**
- * ADD SUBJECT TO SECTION (Single Subject)
- * POST /api/v1/schools/:schoolId/grades/sections/:sectionId/subjects
+ * ADD SUBJECT TO GRADE MASTER LIST
+ * POST /api/v1/schools/:schoolId/grades/:gradeId/subjects
  * 
  * Body: { name: string }
  */
 router.post(
-  "/sections/:sectionId/subjects",
+  "/:gradeId/subjects",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
+  addSubjectToGrade
+);
+
+/**
+ * DELETE SUBJECT FROM GRADE MASTER LIST (also removes from all sections)
+ * DELETE /api/v1/schools/:schoolId/grades/:gradeId/subjects/:subjectId
+ */
+router.delete(
+  "/:gradeId/subjects/:subjectId",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
+  deleteSubjectFromGrade
+);
+
+/* =========================================================
+   SECTION-LEVEL SUBJECT MANAGEMENT
+   ========================================================= */
+
+/**
+ * GET SUBJECTS FOR A SECTION
+ * GET /api/v1/schools/:schoolId/grades/:gradeId/sections/:sectionId/subjects
+ */
+router.get(
+  "/:gradeId/sections/:sectionId/subjects",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN", "TEACHER"),
+  getSectionSubjects
+);
+
+/**
+ * ADD SUBJECT TO SECTION (from grade master list)
+ * POST /api/v1/schools/:schoolId/grades/:gradeId/sections/:sectionId/subjects
+ * 
+ * Body: { subjectId: string } OR { subjectName: string }
+ */
+router.post(
+  "/:gradeId/sections/:sectionId/subjects",
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
   addSubjectToSection
 );
 
 /**
- * DELETE SUBJECT FROM SECTION
- * DELETE /api/v1/schools/:schoolId/grades/section-subjects/:subjectId
+ * UPDATE SECTION SUBJECTS (bulk assign/remove)
+ * PUT /api/v1/schools/:schoolId/grades/:gradeId/sections/:sectionId/subjects
+ * 
+ * Body: { subjects: string[] } - array of subject names to assign
  */
-router.delete(
-  "/section-subjects/:subjectId",
+router.put(
+  "/:gradeId/sections/:sectionId/subjects",
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
-  deleteSubjectFromSection
+  updateSectionSubjects
 );
 
-/* ================= SCHOOL SUBJECTS ================= */
-
 /**
- * GET ALL UNIQUE SUBJECTS IN SCHOOL
- * GET /api/v1/schools/:schoolId/grades/subjects/all
- * 
- * Returns all unique subject names used across all sections
+ * REMOVE SUBJECT FROM SECTION
+ * DELETE /api/v1/schools/:schoolId/grades/:gradeId/sections/:sectionId/subjects/:sectionSubjectId
  */
-router.get(
-  "/subjects/all",
-  requireRole("SUPERADMIN", "SCHOOL_ADMIN", "TEACHER"),
-  getSchoolSubjects
+router.delete(
+  "/:gradeId/sections/:sectionId/subjects/:sectionSubjectId",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
+  removeSubjectFromSection
 );
 
 export default router;

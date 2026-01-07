@@ -3,25 +3,17 @@ import { prisma } from "../config/database";
 import { logAudit } from "../services/audit.service";
 import { Role } from "@prisma/client";
 
-/* ================= SMART ASSIGN TUTOR (Frontend-Compatible) ================= */
 /**
- * Accepts the frontend format and creates/updates assignments
- * Works with SectionSubject model (subjects per section)
- * 
- * UPDATED: Now supports multiple class tutor assignments via classSections array
+ * SMART ASSIGN TUTOR
+ * Assigns tutors to subjects at SECTION level (subjects are defined at grade level)
  * 
  * Request body:
  * {
  *   tutorId: string,
  *   assignments: {
- *     "Grade 1-A": ["English", "Maths"],
- *     "Grade 1-B": ["Science"],
- *     ...
+ *     "Grade 1:::A": ["Math", "English"],   // Grade:::Section format
+ *     "Grade 1:::B": ["Math", "Science"],
  *   },
- *   // OLD (single class tutor - deprecated but still supported):
- *   classGrade?: string,    // e.g., "Grade 1"
- *   classSection?: string,  // e.g., "A"
- *   // NEW (multiple class tutor sections):
  *   classSections?: [{ gradeName: string, sectionName: string }]
  * }
  */
@@ -34,7 +26,6 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
       return res.status(400).json({ message: "tutorId is required" });
     }
 
-    // Verify tutor exists and belongs to school
     const tutor = await prisma.tutor.findFirst({
       where: { id: tutorId, schoolId },
     });
@@ -49,21 +40,38 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
       const createdClassTutorAssignments: any[] = [];
       const errors: string[] = [];
 
-      // 1. Process subject assignments
+      // 1. Process subject assignments (per section)
       if (assignments && Object.keys(assignments).length > 0) {
         for (const [key, subjectNames] of Object.entries(assignments)) {
-          // Parse key like "Grade 1-A" into grade name and section name
-          const match = key.match(/^(.+)-([A-Z])$/);
-          if (!match) {
-            errors.push(`Invalid key format: ${key}. Expected format: "Grade X-A"`);
-            continue;
-          }
+          // Parse key - "Grade 1:::A" or "Grade 1-A"
+          let gradeName: string;
+          let sectionName: string;
 
-          const [, gradeName, sectionName] = match;
+          if (key.includes(":::")) {
+            const parts = key.split(":::");
+            if (parts.length !== 2) {
+              errors.push(`Invalid key format: ${key}`);
+              continue;
+            }
+            gradeName = parts[0].trim();
+            sectionName = parts[1].trim();
+          } else {
+            const lastDashIndex = key.lastIndexOf("-");
+            if (lastDashIndex === -1) {
+              errors.push(`Invalid key format: ${key}`);
+              continue;
+            }
+            gradeName = key.substring(0, lastDashIndex).trim();
+            sectionName = key.substring(lastDashIndex + 1).trim();
+          }
 
           // Find grade
           const grade = await tx.grade.findFirst({
-            where: { schoolId, name: gradeName, isActive: true },
+            where: {
+              schoolId,
+              isActive: true,
+              name: { equals: gradeName, mode: 'insensitive' }
+            },
           });
 
           if (!grade) {
@@ -73,7 +81,11 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
 
           // Find section
           const section = await tx.section.findFirst({
-            where: { gradeId: grade.id, name: sectionName, isActive: true },
+            where: {
+              gradeId: grade.id,
+              isActive: true,
+              name: { equals: sectionName, mode: 'insensitive' }
+            },
           });
 
           if (!section) {
@@ -84,23 +96,46 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
           // Process each subject
           const subjects = subjectNames as string[];
           for (const subjectName of subjects) {
-            // Find SectionSubject (subject within this section)
-            let sectionSubject = await tx.sectionSubject.findFirst({
-              where: { sectionId: section.id, name: subjectName, isActive: true },
+            const trimmedSubjectName = subjectName.trim();
+
+            // Find GradeSubject
+            const gradeSubject = await tx.gradeSubject.findFirst({
+              where: {
+                gradeId: grade.id,
+                isActive: true,
+                name: { equals: trimmedSubjectName, mode: 'insensitive' }
+              },
             });
 
-            // If subject doesn't exist in this section, create it
+            if (!gradeSubject) {
+              errors.push(`Subject "${trimmedSubjectName}" not found in ${gradeName}`);
+              continue;
+            }
+
+            // Find or create SectionSubject
+            let sectionSubject = await tx.sectionSubject.findFirst({
+              where: {
+                sectionId: section.id,
+                gradeSubjectId: gradeSubject.id,
+              },
+            });
+
             if (!sectionSubject) {
               sectionSubject = await tx.sectionSubject.create({
                 data: {
-                  name: subjectName,
                   sectionId: section.id,
+                  gradeSubjectId: gradeSubject.id,
                   isActive: true,
                 },
               });
+            } else if (!sectionSubject.isActive) {
+              await tx.sectionSubject.update({
+                where: { id: sectionSubject.id },
+                data: { isActive: true },
+              });
             }
 
-            // Check if assignment already exists (active or inactive)
+            // Check if THIS tutor already has this assignment
             const existingAssignment = await tx.tutorSubjectAssignment.findFirst({
               where: {
                 tutorId,
@@ -111,27 +146,64 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
             if (existingAssignment) {
               if (existingAssignment.isActive) {
                 skippedAssignments.push({
-                  grade: gradeName,
-                  section: sectionName,
-                  subject: subjectName,
-                  reason: "Already assigned",
+                  grade: grade.name,
+                  section: section.name,
+                  subject: gradeSubject.name,
+                  reason: "Already assigned to this tutor",
                 });
                 continue;
               } else {
-                // Exists but inactive - reactivate it
+                // Check if another tutor is now assigned before reactivating
+                const otherTutorAssignment = await tx.tutorSubjectAssignment.findFirst({
+                  where: {
+                    sectionSubjectId: sectionSubject.id,
+                    isActive: true,
+                    tutorId: { not: tutorId },
+                  },
+                  include: {
+                    tutor: { select: { name: true } },
+                  },
+                });
+
+                if (otherTutorAssignment) {
+                  errors.push(
+                    `${gradeSubject.name} in ${grade.name} - ${section.name} is already assigned to ${otherTutorAssignment.tutor.name}`
+                  );
+                  continue;
+                }
+
+                // Reactivate
                 await tx.tutorSubjectAssignment.update({
                   where: { id: existingAssignment.id },
                   data: { isActive: true },
                 });
                 createdAssignments.push({
                   id: existingAssignment.id,
-                  grade: gradeName,
-                  section: sectionName,
-                  subject: subjectName,
+                  grade: grade.name,
+                  section: section.name,
+                  subject: gradeSubject.name,
                   reactivated: true,
                 });
                 continue;
               }
+            }
+
+            // Check if ANOTHER tutor is already assigned to this subject in this section
+            const anotherTutorAssignment = await tx.tutorSubjectAssignment.findFirst({
+              where: {
+                sectionSubjectId: sectionSubject.id,
+                isActive: true,
+              },
+              include: {
+                tutor: { select: { id: true, name: true } },
+              },
+            });
+
+            if (anotherTutorAssignment) {
+              errors.push(
+                `${gradeSubject.name} in ${grade.name} - ${section.name} is already assigned to ${anotherTutorAssignment.tutor.name}`
+              );
+              continue;
             }
 
             // Create new assignment
@@ -145,28 +217,33 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
 
             createdAssignments.push({
               id: assignment.id,
-              grade: gradeName,
-              section: sectionName,
-              subject: subjectName,
+              grade: grade.name,
+              section: section.name,
+              subject: gradeSubject.name,
             });
           }
         }
       }
 
-      // 2. Process class tutor assignments (NEW: supports multiple sections)
+      // 2. Process class tutor assignments
       const sectionsToAssign: Array<{ gradeName: string; sectionName: string }> = [];
-      
-      // Support both old format (classGrade/classSection) and new format (classSections)
+
       if (classSections && Array.isArray(classSections)) {
-        sectionsToAssign.push(...classSections);
+        sectionsToAssign.push(...classSections.map((cs: any) => ({
+          gradeName: cs.gradeName.trim(),
+          sectionName: cs.sectionName.trim(),
+        })));
       } else if (classGrade && classSection) {
-        // Backward compatibility with old single class tutor format
-        sectionsToAssign.push({ gradeName: classGrade, sectionName: classSection });
+        sectionsToAssign.push({ gradeName: classGrade.trim(), sectionName: classSection.trim() });
       }
 
       for (const { gradeName, sectionName } of sectionsToAssign) {
         const grade = await tx.grade.findFirst({
-          where: { schoolId, name: gradeName, isActive: true },
+          where: {
+            schoolId,
+            isActive: true,
+            name: { equals: gradeName, mode: 'insensitive' }
+          },
         });
 
         if (!grade) {
@@ -175,49 +252,48 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
         }
 
         const section = await tx.section.findFirst({
-          where: { gradeId: grade.id, name: sectionName, isActive: true },
+          where: {
+            gradeId: grade.id,
+            isActive: true,
+            name: { equals: sectionName, mode: 'insensitive' }
+          },
         });
 
         if (!section) {
-          errors.push(`Section ${sectionName} not found in ${gradeName} for class tutor assignment`);
+          errors.push(`Section ${sectionName} not found in ${gradeName}`);
           continue;
         }
 
-        // Check if this tutor is already assigned as class tutor for this section
         const existingClassTutor = await tx.classTutorAssignment.findUnique({
           where: {
-            tutorId_sectionId: {
-              tutorId,
-              sectionId: section.id,
-            },
+            tutorId_sectionId: { tutorId, sectionId: section.id },
           },
         });
 
         if (existingClassTutor) {
-          if (existingClassTutor.isActive) {
-            skippedAssignments.push({
-              type: "classTutor",
-              grade: gradeName,
-              section: sectionName,
-              reason: "Already assigned as class tutor",
-            });
-          } else {
-            // Reactivate
+          if (!existingClassTutor.isActive) {
             await tx.classTutorAssignment.update({
               where: { id: existingClassTutor.id },
               data: { isActive: true },
             });
             createdClassTutorAssignments.push({
-              grade: gradeName,
-              section: sectionName,
+              id: existingClassTutor.id,
+              grade: grade.name,
+              section: section.name,
               reactivated: true,
+            });
+          } else {
+            skippedAssignments.push({
+              type: "classTutor",
+              grade: grade.name,
+              section: section.name,
+              reason: "Already assigned",
             });
           }
           continue;
         }
 
-        // Create new class tutor assignment
-        await tx.classTutorAssignment.create({
+        const classTutorAssignment = await tx.classTutorAssignment.create({
           data: {
             tutorId,
             sectionId: section.id,
@@ -226,15 +302,15 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
         });
 
         createdClassTutorAssignments.push({
-          grade: gradeName,
-          section: sectionName,
+          id: classTutorAssignment.id,
+          grade: grade.name,
+          section: section.name,
         });
       }
 
       return { createdAssignments, skippedAssignments, createdClassTutorAssignments, errors };
     });
 
-    // Audit log
     await logAudit({
       action: "ASSIGN_TUTOR",
       actorId: req.user!.userId,
@@ -246,9 +322,29 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
         tutorName: tutor.name,
         subjectAssignmentsCount: result.createdAssignments.length,
         classTutorAssignmentsCount: result.createdClassTutorAssignments.length,
-        skippedCount: result.skippedAssignments.length,
       },
     });
+
+    // If there are errors (subjects assigned to other tutors), return error response
+    if (result.errors.length > 0 && result.createdAssignments.length === 0) {
+      return res.status(409).json({
+        message: "Cannot assign tutor - subjects already assigned to other tutors",
+        errors: result.errors,
+      });
+    }
+
+    // If some succeeded but some failed
+    if (result.errors.length > 0) {
+      return res.status(207).json({
+        message: "Partial assignment - some subjects already assigned to other tutors",
+        tutorId,
+        tutorName: tutor.name,
+        subjectAssignments: result.createdAssignments,
+        classTutorAssignments: result.createdClassTutorAssignments,
+        skippedAssignments: result.skippedAssignments.length > 0 ? result.skippedAssignments : undefined,
+        errors: result.errors,
+      });
+    }
 
     res.status(201).json({
       message: "Tutor assigned successfully",
@@ -257,7 +353,6 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
       subjectAssignments: result.createdAssignments,
       classTutorAssignments: result.createdClassTutorAssignments,
       skippedAssignments: result.skippedAssignments.length > 0 ? result.skippedAssignments : undefined,
-      errors: result.errors.length > 0 ? result.errors : undefined,
     });
   } catch (error) {
     console.error("Smart assign tutor error:", error);
@@ -272,7 +367,9 @@ export const smartAssignTutor: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= LIST ALL ASSIGNMENTS GROUPED BY TUTOR ================= */
+/**
+ * LIST ALL ASSIGNMENTS GROUPED BY TUTOR
+ */
 export const listAssignmentsGrouped: RequestHandler = async (req, res) => {
   try {
     const { schoolId } = req.params;
@@ -285,6 +382,7 @@ export const listAssignmentsGrouped: RequestHandler = async (req, res) => {
           include: {
             sectionSubject: {
               include: {
+                gradeSubject: true,
                 section: {
                   include: { grade: true },
                 },
@@ -292,7 +390,6 @@ export const listAssignmentsGrouped: RequestHandler = async (req, res) => {
             },
           },
         },
-        // NEW: Include class tutor assignments from junction table
         classTutorSections: {
           where: { isActive: true },
           include: {
@@ -305,25 +402,23 @@ export const listAssignmentsGrouped: RequestHandler = async (req, res) => {
       orderBy: { name: "asc" },
     });
 
-    // Transform to frontend format
     const assignments = tutors
       .filter(tutor => 
         tutor.subjectAssignments.length > 0 || 
         tutor.classTutorSections.length > 0
       )
       .map(tutor => {
-        // Group subject assignments by "Grade-Section"
+        // Group by "Grade:::Section"
         const assignmentsMap: Record<string, string[]> = {};
         
         tutor.subjectAssignments.forEach(sa => {
-          const key = `${sa.sectionSubject.section.grade.name}-${sa.sectionSubject.section.name}`;
+          const key = `${sa.sectionSubject.section.grade.name}:::${sa.sectionSubject.section.name}`;
           if (!assignmentsMap[key]) {
             assignmentsMap[key] = [];
           }
-          assignmentsMap[key].push(sa.sectionSubject.name);
+          assignmentsMap[key].push(sa.sectionSubject.gradeSubject.name);
         });
 
-        // NEW: Get class tutor sections
         const classTutorSections = tutor.classTutorSections.map(ct => ({
           assignmentId: ct.id,
           sectionId: ct.section.id,
@@ -337,9 +432,7 @@ export const listAssignmentsGrouped: RequestHandler = async (req, res) => {
           tutorName: tutor.name,
           tutorEmail: tutor.email,
           assignments: assignmentsMap,
-          // NEW: Array of class tutor sections instead of single classGrade/classSection
           classTutorSections,
-          // BACKWARD COMPAT: Keep old format for first class tutor section
           classGrade: classTutorSections[0]?.gradeName || null,
           classSection: classTutorSections[0]?.sectionName || null,
         };
@@ -352,7 +445,9 @@ export const listAssignmentsGrouped: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= DELETE ALL TUTOR ASSIGNMENTS ================= */
+/**
+ * DELETE ALL TUTOR ASSIGNMENTS
+ */
 export const deleteAllTutorAssignments: RequestHandler = async (req, res) => {
   try {
     const { schoolId, tutorId } = req.params;
@@ -366,12 +461,10 @@ export const deleteAllTutorAssignments: RequestHandler = async (req, res) => {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      // Delete subject assignments
       const subjectResult = await tx.tutorSubjectAssignment.deleteMany({
         where: { tutorId },
       });
 
-      // NEW: Delete class tutor assignments from junction table
       const classTutorResult = await tx.classTutorAssignment.deleteMany({
         where: { tutorId },
       });
@@ -391,35 +484,247 @@ export const deleteAllTutorAssignments: RequestHandler = async (req, res) => {
       entityId: tutorId,
       metadata: { 
         tutorName: tutor.name,
-        deletedSubjectAssignments: result.subjectAssignments,
-        deletedClassTutorAssignments: result.classTutorAssignments,
+        deleted: result,
       },
     });
 
-    res.json({ 
-      message: "All assignments removed",
-      deleted: result,
-    });
+    res.json({ message: "All assignments removed", deleted: result });
   } catch (error) {
     console.error("Delete all tutor assignments error:", error);
     res.status(500).json({ message: "Failed to delete assignments" });
   }
 };
 
-/* ================= CLASS TUTOR ASSIGNMENTS ================= */
+/**
+ * ASSIGN SUBJECT TO TUTOR (per section)
+ */
+export const assignSubjectToTutor: RequestHandler = async (req, res) => {
+  try {
+    const { schoolId } = req.params;
+    const { tutorId, sectionSubjectId } = req.body;
+
+    if (!tutorId || !sectionSubjectId) {
+      return res.status(400).json({ message: "tutorId and sectionSubjectId are required" });
+    }
+
+    const tutor = await prisma.tutor.findFirst({
+      where: { id: tutorId, schoolId, isActive: true },
+    });
+
+    if (!tutor) {
+      return res.status(404).json({ message: "Tutor not found" });
+    }
+
+    const sectionSubject = await prisma.sectionSubject.findUnique({
+      where: { id: sectionSubjectId },
+      include: {
+        gradeSubject: true,
+        section: {
+          include: { grade: true },
+        },
+      },
+    });
+
+    if (!sectionSubject) {
+      return res.status(404).json({ message: "Section subject not found" });
+    }
+
+    // Check existing
+    const existing = await prisma.tutorSubjectAssignment.findFirst({
+      where: { tutorId, sectionSubjectId },
+    });
+
+    if (existing) {
+      if (existing.isActive) {
+        return res.status(409).json({ message: "Tutor already assigned to this subject in this section" });
+      }
+      const reactivated = await prisma.tutorSubjectAssignment.update({
+        where: { id: existing.id },
+        data: { isActive: true },
+      });
+      return res.json({ message: "Assignment reactivated", assignment: reactivated });
+    }
+
+    const assignment = await prisma.tutorSubjectAssignment.create({
+      data: {
+        tutorId,
+        sectionSubjectId,
+        isActive: true,
+      },
+    });
+
+    await logAudit({
+      action: "ASSIGN_SUBJECT_TO_TUTOR",
+      actorId: req.user!.userId,
+      actorRole: req.user!.role as Role,
+      actorEmail: req.user!.email,
+      entity: "TutorSubjectAssignment",
+      entityId: assignment.id,
+      metadata: {
+        tutorName: tutor.name,
+        subject: sectionSubject.gradeSubject.name,
+        section: sectionSubject.section.name,
+        grade: sectionSubject.section.grade.name,
+      },
+    });
+
+    res.status(201).json({
+      message: "Tutor assigned to subject",
+      assignment: {
+        id: assignment.id,
+        tutor: { id: tutor.id, name: tutor.name },
+        subject: sectionSubject.gradeSubject.name,
+        section: sectionSubject.section.name,
+        grade: sectionSubject.section.grade.name,
+      },
+    });
+  } catch (error) {
+    console.error("Assign subject to tutor error:", error);
+    res.status(500).json({ message: "Failed to assign tutor" });
+  }
+};
 
 /**
- * ASSIGN CLASS TUTOR(S) TO SECTION
- * POST /api/v1/schools/:schoolId/assignments/sections/:sectionId/class-tutors
- * 
- * Body: { tutorId: string } OR { tutorIds: string[] }
+ * LIST SECTION ASSIGNMENTS
  */
+export const listSectionAssignments: RequestHandler = async (req, res) => {
+  try {
+    const { sectionId } = req.params;
+
+    const section = await prisma.section.findUnique({
+      where: { id: sectionId },
+      include: {
+        grade: { select: { id: true, name: true } },
+        classTutors: {
+          where: { isActive: true },
+          include: {
+            tutor: { select: { id: true, name: true, email: true } },
+          },
+          orderBy: { createdAt: "asc" },
+        },
+        sectionSubjects: {
+          where: { isActive: true },
+          include: {
+            gradeSubject: true,
+            tutorAssignments: {
+              where: { isActive: true },
+              include: {
+                tutor: { select: { id: true, name: true, email: true, phone: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!section) {
+      return res.status(404).json({ message: "Section not found" });
+    }
+
+    res.json({
+      id: section.id,
+      name: section.name,
+      grade: section.grade,
+      classTutors: section.classTutors.map(ct => ct.tutor),
+      classTutor: section.classTutors[0]?.tutor || null,
+      subjects: section.sectionSubjects.map(ss => ({
+        id: ss.id,
+        gradeSubjectId: ss.gradeSubjectId,
+        name: ss.gradeSubject.name,
+        tutor: ss.tutorAssignments[0]?.tutor || null,
+        tutors: ss.tutorAssignments.map(ta => ta.tutor),
+      })),
+    });
+  } catch (error) {
+    console.error("List section assignments error:", error);
+    res.status(500).json({ message: "Failed to fetch assignments" });
+  }
+};
+
+/**
+ * REMOVE SINGLE ASSIGNMENT
+ */
+export const removeAssignment: RequestHandler = async (req, res) => {
+  try {
+    const { assignmentId } = req.params;
+
+    const assignment = await prisma.tutorSubjectAssignment.findUnique({
+      where: { id: assignmentId },
+    });
+
+    if (!assignment) {
+      return res.status(404).json({ message: "Assignment not found" });
+    }
+
+    await prisma.tutorSubjectAssignment.update({
+      where: { id: assignmentId },
+      data: { isActive: false },
+    });
+
+    res.json({ message: "Assignment removed successfully" });
+  } catch (error) {
+    console.error("Remove assignment error:", error);
+    res.status(500).json({ message: "Failed to remove assignment" });
+  }
+};
+
+/**
+ * CHECK DUPLICATE ASSIGNMENT
+ */
+export const checkDuplicateAssignment: RequestHandler = async (req, res) => {
+  try {
+    const { tutorId, sectionSubjectId } = req.query;
+
+    if (!tutorId || !sectionSubjectId) {
+      return res.status(400).json({ message: "tutorId and sectionSubjectId are required" });
+    }
+
+    const existingAssignment = await prisma.tutorSubjectAssignment.findFirst({
+      where: {
+        tutorId: tutorId as string,
+        sectionSubjectId: sectionSubjectId as string,
+        isActive: true,
+      },
+      include: {
+        tutor: { select: { name: true } },
+        sectionSubject: {
+          include: {
+            gradeSubject: true,
+            section: {
+              include: { grade: { select: { name: true } } },
+            },
+          },
+        },
+      },
+    });
+
+    if (existingAssignment) {
+      return res.json({
+        isDuplicate: true,
+        message: `${existingAssignment.tutor.name} is already assigned to ${existingAssignment.sectionSubject.gradeSubject.name} in ${existingAssignment.sectionSubject.section.grade.name}:::${existingAssignment.sectionSubject.section.name}`,
+        existingAssignment: {
+          id: existingAssignment.id,
+          tutorName: existingAssignment.tutor.name,
+          subject: existingAssignment.sectionSubject.gradeSubject.name,
+          section: `${existingAssignment.sectionSubject.section.grade.name}:::${existingAssignment.sectionSubject.section.name}`,
+        },
+      });
+    }
+
+    res.json({ isDuplicate: false });
+  } catch (error) {
+    console.error("Check duplicate assignment error:", error);
+    res.status(500).json({ message: "Failed to check assignment" });
+  }
+};
+
+/* ================= CLASS TUTOR ASSIGNMENTS ================= */
+
 export const assignClassTutors: RequestHandler = async (req, res) => {
   try {
     const { schoolId, sectionId } = req.params;
     const { tutorId, tutorIds } = req.body;
 
-    // Accept either single tutorId or array of tutorIds
     const tutorIdsToAssign: string[] = tutorIds 
       ? (Array.isArray(tutorIds) ? tutorIds : [tutorIds])
       : (tutorId ? [tutorId] : []);
@@ -428,51 +733,32 @@ export const assignClassTutors: RequestHandler = async (req, res) => {
       return res.status(400).json({ message: "tutorId or tutorIds is required" });
     }
 
-    // Verify section exists and belongs to school
     const section = await prisma.section.findFirst({
-      where: { 
-        id: sectionId,
-        grade: { schoolId },
-        isActive: true,
-      },
+      where: { id: sectionId, grade: { schoolId }, isActive: true },
       include: { grade: true },
     });
 
     if (!section) {
-      return res.status(404).json({ message: "Section not found in this school" });
+      return res.status(404).json({ message: "Section not found" });
     }
 
-    // Verify all tutors exist and belong to school
     const tutors = await prisma.tutor.findMany({
-      where: {
-        id: { in: tutorIdsToAssign },
-        schoolId,
-        isActive: true,
-      },
+      where: { id: { in: tutorIdsToAssign }, schoolId, isActive: true },
     });
 
     if (tutors.length !== tutorIdsToAssign.length) {
       const foundIds = tutors.map(t => t.id);
       const notFound = tutorIdsToAssign.filter(id => !foundIds.includes(id));
-      return res.status(404).json({ 
-        message: "Some tutors not found in this school",
-        notFoundIds: notFound,
-      });
+      return res.status(404).json({ message: "Some tutors not found", notFoundIds: notFound });
     }
 
-    // Create assignments
     const results = await prisma.$transaction(async (tx) => {
       const created: any[] = [];
       const skipped: any[] = [];
 
       for (const tid of tutorIdsToAssign) {
         const existing = await tx.classTutorAssignment.findUnique({
-          where: {
-            tutorId_sectionId: {
-              tutorId: tid,
-              sectionId,
-            },
-          },
+          where: { tutorId_sectionId: { tutorId: tid, sectionId } },
         });
 
         if (existing) {
@@ -489,13 +775,8 @@ export const assignClassTutors: RequestHandler = async (req, res) => {
           }
         } else {
           const assignment = await tx.classTutorAssignment.create({
-            data: {
-              tutorId: tid,
-              sectionId,
-            },
-            include: {
-              tutor: { select: { id: true, name: true } },
-            },
+            data: { tutorId: tid, sectionId },
+            include: { tutor: { select: { id: true, name: true } } },
           });
           created.push(assignment);
         }
@@ -504,25 +785,8 @@ export const assignClassTutors: RequestHandler = async (req, res) => {
       return { created, skipped };
     });
 
-    await logAudit({
-      action: "ASSIGN_CLASS_TUTORS",
-      actorId: req.user!.userId,
-      actorRole: req.user!.role as Role,
-      actorEmail: req.user!.email,
-      entity: "ClassTutorAssignment",
-      entityId: sectionId,
-      metadata: {
-        sectionId,
-        gradeName: section.grade.name,
-        sectionName: section.name,
-        tutorIds: tutorIdsToAssign,
-        created: results.created.length,
-        skipped: results.skipped.length,
-      },
-    });
-
     res.status(201).json({
-      message: `${results.created.length} class tutor(s) assigned successfully`,
+      message: `${results.created.length} class tutor(s) assigned`,
       created: results.created,
       skipped: results.skipped,
     });
@@ -532,27 +796,18 @@ export const assignClassTutors: RequestHandler = async (req, res) => {
   }
 };
 
-/**
- * LIST CLASS TUTORS FOR SECTION
- * GET /api/v1/schools/:schoolId/assignments/sections/:sectionId/class-tutors
- */
 export const listClassTutors: RequestHandler = async (req, res) => {
   try {
     const { schoolId, sectionId } = req.params;
 
     const section = await prisma.section.findFirst({
-      where: { 
-        id: sectionId,
-        grade: { schoolId },
-      },
+      where: { id: sectionId, grade: { schoolId } },
       include: {
         grade: true,
         classTutors: {
           where: { isActive: true },
           include: {
-            tutor: {
-              select: { id: true, name: true, email: true, phone: true },
-            },
+            tutor: { select: { id: true, name: true, email: true, phone: true } },
           },
           orderBy: { createdAt: "asc" },
         },
@@ -560,7 +815,7 @@ export const listClassTutors: RequestHandler = async (req, res) => {
     });
 
     if (!section) {
-      return res.status(404).json({ message: "Section not found in this school" });
+      return res.status(404).json({ message: "Section not found" });
     }
 
     res.json({
@@ -579,69 +834,33 @@ export const listClassTutors: RequestHandler = async (req, res) => {
   }
 };
 
-/**
- * REMOVE SPECIFIC CLASS TUTOR FROM SECTION
- * DELETE /api/v1/schools/:schoolId/assignments/sections/:sectionId/class-tutors/:tutorId
- */
 export const removeClassTutor: RequestHandler = async (req, res) => {
   try {
     const { schoolId, sectionId, tutorId } = req.params;
 
     const section = await prisma.section.findFirst({
-      where: { 
-        id: sectionId,
-        grade: { schoolId },
-      },
+      where: { id: sectionId, grade: { schoolId } },
       include: { grade: true },
     });
 
     if (!section) {
-      return res.status(404).json({ message: "Section not found in this school" });
+      return res.status(404).json({ message: "Section not found" });
     }
 
     const assignment = await prisma.classTutorAssignment.findUnique({
-      where: {
-        tutorId_sectionId: {
-          tutorId,
-          sectionId,
-        },
-      },
-      include: {
-        tutor: { select: { name: true } },
-      },
+      where: { tutorId_sectionId: { tutorId, sectionId } },
+      include: { tutor: { select: { name: true } } },
     });
 
     if (!assignment) {
       return res.status(404).json({ message: "Class tutor assignment not found" });
     }
 
-    await prisma.classTutorAssignment.delete({
-      where: { id: assignment.id },
-    });
-
-    await logAudit({
-      action: "REMOVE_CLASS_TUTOR",
-      actorId: req.user!.userId,
-      actorRole: req.user!.role as Role,
-      actorEmail: req.user!.email,
-      entity: "ClassTutorAssignment",
-      entityId: assignment.id,
-      metadata: {
-        sectionId,
-        tutorId,
-        tutorName: assignment.tutor.name,
-        gradeName: section.grade.name,
-        sectionName: section.name,
-      },
-    });
+    await prisma.classTutorAssignment.delete({ where: { id: assignment.id } });
 
     res.json({ 
-      message: "Class tutor removed successfully",
-      removed: {
-        tutorId,
-        tutorName: assignment.tutor.name,
-        sectionId,
-      },
+      message: "Class tutor removed",
+      removed: { tutorId, tutorName: assignment.tutor.name, sectionId },
     });
   } catch (error) {
     console.error("Remove class tutor error:", error);
@@ -649,59 +868,29 @@ export const removeClassTutor: RequestHandler = async (req, res) => {
   }
 };
 
-/**
- * REMOVE ALL CLASS TUTORS FROM SECTION
- * DELETE /api/v1/schools/:schoolId/assignments/sections/:sectionId/class-tutors
- */
 export const removeAllClassTutors: RequestHandler = async (req, res) => {
   try {
     const { schoolId, sectionId } = req.params;
 
     const section = await prisma.section.findFirst({
-      where: { 
-        id: sectionId,
-        grade: { schoolId },
-      },
-      include: { grade: true },
+      where: { id: sectionId, grade: { schoolId } },
     });
 
     if (!section) {
-      return res.status(404).json({ message: "Section not found in this school" });
+      return res.status(404).json({ message: "Section not found" });
     }
 
     const result = await prisma.classTutorAssignment.deleteMany({
       where: { sectionId },
     });
 
-    await logAudit({
-      action: "REMOVE_ALL_CLASS_TUTORS",
-      actorId: req.user!.userId,
-      actorRole: req.user!.role as Role,
-      actorEmail: req.user!.email,
-      entity: "ClassTutorAssignment",
-      entityId: sectionId,
-      metadata: {
-        sectionId,
-        gradeName: section.grade.name,
-        sectionName: section.name,
-        removedCount: result.count,
-      },
-    });
-
-    res.json({ 
-      message: `${result.count} class tutor(s) removed from section`,
-      removedCount: result.count,
-    });
+    res.json({ message: `${result.count} class tutor(s) removed`, removedCount: result.count });
   } catch (error) {
     console.error("Remove all class tutors error:", error);
     res.status(500).json({ message: "Failed to remove class tutors" });
   }
 };
 
-/**
- * GET ALL CLASS TUTOR ASSIGNMENTS FOR SCHOOL
- * GET /api/v1/schools/:schoolId/assignments/class-tutors
- */
 export const listAllClassTutorAssignments: RequestHandler = async (req, res) => {
   try {
     const { schoolId } = req.params;
@@ -710,18 +899,14 @@ export const listAllClassTutorAssignments: RequestHandler = async (req, res) => 
       where: {
         schoolId,
         isActive: true,
-        classTutorSections: {
-          some: { isActive: true },
-        },
+        classTutorSections: { some: { isActive: true } },
       },
       include: {
         classTutorSections: {
           where: { isActive: true },
           include: {
             section: {
-              include: {
-                grade: { select: { id: true, name: true } },
-              },
+              include: { grade: { select: { id: true, name: true } } },
             },
           },
           orderBy: { createdAt: "asc" },
@@ -747,27 +932,17 @@ export const listAllClassTutorAssignments: RequestHandler = async (req, res) => 
     res.json(assignments);
   } catch (error) {
     console.error("List all class tutor assignments error:", error);
-    res.status(500).json({ message: "Failed to list class tutor assignments" });
+    res.status(500).json({ message: "Failed to list assignments" });
   }
 };
 
-/**
- * BULK ASSIGN CLASS TUTOR TO MULTIPLE SECTIONS
- * POST /api/v1/schools/:schoolId/assignments/class-tutors/bulk
- * 
- * Body: { tutorId: string, sectionIds: string[] }
- */
 export const bulkAssignClassTutor: RequestHandler = async (req, res) => {
   try {
     const { schoolId } = req.params;
     const { tutorId, sectionIds } = req.body;
 
-    if (!tutorId) {
-      return res.status(400).json({ message: "tutorId is required" });
-    }
-
-    if (!sectionIds || !Array.isArray(sectionIds) || sectionIds.length === 0) {
-      return res.status(400).json({ message: "sectionIds array is required" });
+    if (!tutorId || !sectionIds || !Array.isArray(sectionIds) || sectionIds.length === 0) {
+      return res.status(400).json({ message: "tutorId and sectionIds array are required" });
     }
 
     const tutor = await prisma.tutor.findFirst({
@@ -775,25 +950,18 @@ export const bulkAssignClassTutor: RequestHandler = async (req, res) => {
     });
 
     if (!tutor) {
-      return res.status(404).json({ message: "Tutor not found in this school" });
+      return res.status(404).json({ message: "Tutor not found" });
     }
 
     const sections = await prisma.section.findMany({
-      where: {
-        id: { in: sectionIds },
-        grade: { schoolId },
-        isActive: true,
-      },
+      where: { id: { in: sectionIds }, grade: { schoolId }, isActive: true },
       include: { grade: true },
     });
 
     if (sections.length !== sectionIds.length) {
       const foundIds = sections.map(s => s.id);
-      const notFound = sectionIds.filter(id => !foundIds.includes(id));
-      return res.status(404).json({
-        message: "Some sections not found in this school",
-        notFoundIds: notFound,
-      });
+      const notFound = sectionIds.filter((id: string) => !foundIds.includes(id));
+      return res.status(404).json({ message: "Some sections not found", notFoundIds: notFound });
     }
 
     const results = await prisma.$transaction(async (tx) => {
@@ -802,12 +970,7 @@ export const bulkAssignClassTutor: RequestHandler = async (req, res) => {
 
       for (const section of sections) {
         const existing = await tx.classTutorAssignment.findUnique({
-          where: {
-            tutorId_sectionId: {
-              tutorId,
-              sectionId: section.id,
-            },
-          },
+          where: { tutorId_sectionId: { tutorId, sectionId: section.id } },
         });
 
         if (existing) {
@@ -816,52 +979,17 @@ export const bulkAssignClassTutor: RequestHandler = async (req, res) => {
               where: { id: existing.id },
               data: { isActive: true },
             });
-            created.push({
-              sectionId: section.id,
-              gradeName: section.grade.name,
-              sectionName: section.name,
-              reactivated: true,
-            });
+            created.push({ sectionId: section.id, gradeName: section.grade.name, sectionName: section.name, reactivated: true });
           } else {
-            skipped.push({
-              sectionId: section.id,
-              gradeName: section.grade.name,
-              sectionName: section.name,
-              reason: "Already assigned",
-            });
+            skipped.push({ sectionId: section.id, gradeName: section.grade.name, sectionName: section.name, reason: "Already assigned" });
           }
         } else {
-          await tx.classTutorAssignment.create({
-            data: {
-              tutorId,
-              sectionId: section.id,
-            },
-          });
-          created.push({
-            sectionId: section.id,
-            gradeName: section.grade.name,
-            sectionName: section.name,
-          });
+          await tx.classTutorAssignment.create({ data: { tutorId, sectionId: section.id } });
+          created.push({ sectionId: section.id, gradeName: section.grade.name, sectionName: section.name });
         }
       }
 
       return { created, skipped };
-    });
-
-    await logAudit({
-      action: "BULK_ASSIGN_CLASS_TUTOR",
-      actorId: req.user!.userId,
-      actorRole: req.user!.role as Role,
-      actorEmail: req.user!.email,
-      entity: "ClassTutorAssignment",
-      entityId: tutorId,
-      metadata: {
-        tutorId,
-        tutorName: tutor.name,
-        sectionIds,
-        created: results.created.length,
-        skipped: results.skipped.length,
-      },
     });
 
     res.status(201).json({
@@ -873,246 +1001,6 @@ export const bulkAssignClassTutor: RequestHandler = async (req, res) => {
     });
   } catch (error) {
     console.error("Bulk assign class tutor error:", error);
-    res.status(500).json({ message: "Failed to bulk assign class tutor" });
-  }
-};
-
-/* ================= SUBJECT TUTOR ASSIGNMENTS ================= */
-
-/**
- * ASSIGN SUBJECT TO TUTOR
- * POST /api/v1/schools/:schoolId/assignments/subject
- */
-export const assignSubjectToTutor: RequestHandler = async (req, res) => {
-  try {
-    const { schoolId } = req.params;
-    const { tutorId, sectionSubjectId } = req.body;
-
-    if (!tutorId || !sectionSubjectId) {
-      return res.status(400).json({ message: "tutorId and sectionSubjectId are required" });
-    }
-
-    const tutor = await prisma.tutor.findFirst({
-      where: { id: tutorId, schoolId },
-    });
-
-    if (!tutor) {
-      return res.status(404).json({ message: "Tutor not found in this school" });
-    }
-
-    const sectionSubject = await prisma.sectionSubject.findUnique({
-      where: { id: sectionSubjectId },
-      include: {
-        section: {
-          include: { grade: true },
-        },
-      },
-    });
-
-    if (!sectionSubject) {
-      return res.status(404).json({ message: "Subject not found" });
-    }
-
-    const existingAssignment = await prisma.tutorSubjectAssignment.findFirst({
-      where: {
-        tutorId,
-        sectionSubjectId,
-      },
-    });
-
-    if (existingAssignment) {
-      if (existingAssignment.isActive) {
-        return res.status(409).json({ 
-          message: `${tutor.name} is already assigned to teach ${sectionSubject.name} in ${sectionSubject.section.grade.name}-${sectionSubject.section.name}` 
-        });
-      } else {
-        const reactivated = await prisma.tutorSubjectAssignment.update({
-          where: { id: existingAssignment.id },
-          data: { isActive: true },
-        });
-        return res.status(200).json({
-          message: "Assignment reactivated",
-          assignment: reactivated,
-        });
-      }
-    }
-
-    const assignment = await prisma.tutorSubjectAssignment.create({
-      data: {
-        tutorId,
-        sectionSubjectId,
-        isActive: true,
-      },
-    });
-
-    await logAudit({
-      action: "ASSIGN_SUBJECT_TO_TUTOR",
-      actorId: req.user!.userId,
-      actorRole: req.user!.role as Role,
-      actorEmail: req.user!.email,
-      entity: "TutorSubjectAssignment",
-      entityId: assignment.id,
-      metadata: {
-        tutorName: tutor.name,
-        subject: sectionSubject.name,
-        section: `${sectionSubject.section.grade.name}-${sectionSubject.section.name}`,
-      },
-    });
-
-    res.status(201).json({
-      message: "Subject assigned to tutor successfully",
-      assignment: {
-        id: assignment.id,
-        tutorId,
-        tutorName: tutor.name,
-        subject: sectionSubject.name,
-        grade: sectionSubject.section.grade.name,
-        section: sectionSubject.section.name,
-      },
-    });
-  } catch (error) {
-    console.error("Assign subject to tutor error:", error);
-    
-    if ((error as any).code === 'P2002') {
-      return res.status(409).json({ 
-        message: "This tutor is already assigned to this subject" 
-      });
-    }
-    
-    res.status(500).json({ message: "Failed to assign subject" });
-  }
-};
-
-/**
- * LIST SECTION ASSIGNMENTS
- * GET /api/v1/schools/:schoolId/assignments/sections/:sectionId
- */
-export const listSectionAssignments: RequestHandler = async (req, res) => {
-  try {
-    const { sectionId } = req.params;
-
-    const section = await prisma.section.findUnique({
-      where: { id: sectionId },
-      include: {
-        grade: { select: { id: true, name: true } },
-        // NEW: Include multiple class tutors
-        classTutors: {
-          where: { isActive: true },
-          include: {
-            tutor: { select: { id: true, name: true, email: true } },
-          },
-          orderBy: { createdAt: "asc" },
-        },
-        subjects: {
-          where: { isActive: true },
-          include: {
-            tutorAssignments: {
-              where: { isActive: true },
-              include: {
-                tutor: { select: { id: true, name: true, email: true, phone: true } },
-              },
-            },
-          },
-          orderBy: { name: 'asc' },
-        },
-      },
-    });
-
-    if (!section) {
-      return res.status(404).json({ message: "Section not found" });
-    }
-
-    // Transform response
-    res.json({
-      ...section,
-      // NEW: Array of class tutors
-      classTutors: section.classTutors.map(ct => ct.tutor),
-      // BACKWARD COMPAT: Single classTutor (first one)
-      classTutor: section.classTutors[0]?.tutor || null,
-    });
-  } catch (error) {
-    console.error("List section assignments error:", error);
-    res.status(500).json({ message: "Failed to fetch assignments" });
-  }
-};
-
-/**
- * REMOVE SINGLE ASSIGNMENT
- * DELETE /api/v1/schools/:schoolId/assignments/:assignmentId
- */
-export const removeAssignment: RequestHandler = async (req, res) => {
-  try {
-    const { assignmentId } = req.params;
-
-    const assignment = await prisma.tutorSubjectAssignment.findUnique({
-      where: { id: assignmentId },
-    });
-
-    if (!assignment) {
-      return res.status(404).json({ message: "Assignment not found" });
-    }
-
-    await prisma.tutorSubjectAssignment.delete({
-      where: { id: assignmentId },
-    });
-
-    res.json({ message: "Assignment removed successfully" });
-  } catch (error) {
-    console.error("Remove assignment error:", error);
-    res.status(500).json({ message: "Failed to remove assignment" });
-  }
-};
-
-/**
- * CHECK DUPLICATE ASSIGNMENT
- * GET /api/v1/schools/:schoolId/assignments/check-duplicate
- */
-export const checkDuplicateAssignment: RequestHandler = async (req, res) => {
-  try {
-    const { tutorId, sectionSubjectId } = req.query;
-
-    if (!tutorId || !sectionSubjectId) {
-      return res.status(400).json({ message: "tutorId and sectionSubjectId are required" });
-    }
-
-    const existingAssignment = await prisma.tutorSubjectAssignment.findFirst({
-      where: {
-        tutorId: tutorId as string,
-        sectionSubjectId: sectionSubjectId as string,
-        isActive: true,
-      },
-      include: {
-        tutor: { select: { name: true } },
-        sectionSubject: {
-          select: { 
-            name: true,
-            section: {
-              select: {
-                name: true,
-                grade: { select: { name: true } },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (existingAssignment) {
-      return res.json({
-        isDuplicate: true,
-        message: `${existingAssignment.tutor.name} is already assigned to ${existingAssignment.sectionSubject.name} in ${existingAssignment.sectionSubject.section.grade.name}-${existingAssignment.sectionSubject.section.name}`,
-        existingAssignment: {
-          id: existingAssignment.id,
-          tutorName: existingAssignment.tutor.name,
-          subject: existingAssignment.sectionSubject.name,
-          section: `${existingAssignment.sectionSubject.section.grade.name}-${existingAssignment.sectionSubject.section.name}`,
-        },
-      });
-    }
-
-    res.json({ isDuplicate: false });
-  } catch (error) {
-    console.error("Check duplicate assignment error:", error);
-    res.status(500).json({ message: "Failed to check assignment" });
+    res.status(500).json({ message: "Failed to bulk assign" });
   }
 };

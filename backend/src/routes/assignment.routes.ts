@@ -31,6 +31,15 @@ router.use(authenticate);
 /**
  * CREATE tutor assignments (subjects + class tutor)
  * POST /api/v1/schools/:schoolId/assignments
+ * 
+ * Body: {
+ *   tutorId: string,
+ *   assignments: {
+ *     "Grade 1:::A": ["Math", "English"],  // Per section
+ *     "Grade 1:::B": ["Math", "Science"],
+ *   },
+ *   classSections?: [{ gradeName: string, sectionName: string }]
+ * }
  */
 router.post(
   "/",
@@ -39,13 +48,8 @@ router.post(
 );
 
 /**
- * UPDATE tutor assignments (subjects + class tutor)
+ * UPDATE tutor assignments
  * PUT /api/v1/schools/:schoolId/assignments
- *
- * Uses same controller:
- * - Reactivates removed assignments
- * - Skips duplicates
- * - Adds new assignments
  */
 router.put(
   "/",
@@ -76,8 +80,10 @@ router.get(
 );
 
 /**
- * ASSIGN SINGLE SUBJECT TO TUTOR
+ * ASSIGN SINGLE SUBJECT TO TUTOR (per section)
  * POST /api/v1/schools/:schoolId/assignments/subject
+ * 
+ * Body: { tutorId: string, sectionSubjectId: string }
  */
 router.post(
   "/subject",
@@ -122,6 +128,8 @@ router.get(
 /**
  * BULK ASSIGN CLASS TUTOR TO MULTIPLE SECTIONS
  * POST /api/v1/schools/:schoolId/assignments/class-tutors/bulk
+ * 
+ * Body: { tutorId: string, sectionIds: string[] }
  */
 router.post(
   "/class-tutors/bulk",
@@ -132,6 +140,8 @@ router.post(
 /**
  * ASSIGN CLASS TUTOR(S) TO A SECTION
  * POST /api/v1/schools/:schoolId/assignments/sections/:sectionId/class-tutors
+ * 
+ * Body: { tutorId: string } OR { tutorIds: string[] }
  */
 router.post(
   "/sections/:sectionId/class-tutors",
@@ -170,8 +180,7 @@ router.delete(
 );
 
 /**
- * LIST SECTION ASSIGNMENTS
- * (Subject tutors + class tutors)
+ * LIST SECTION ASSIGNMENTS (Subject tutors + class tutors)
  * GET /api/v1/schools/:schoolId/assignments/sections/:sectionId
  */
 router.get(
@@ -184,20 +193,12 @@ router.get(
    BACKWARD COMPATIBILITY (LEGACY)
    ========================================================= */
 
-/**
- * LEGACY: ASSIGN SINGLE CLASS TUTOR
- * POST /assignments/sections/:sectionId/class-tutor
- */
 router.post(
   "/sections/:sectionId/class-tutor",
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
   assignClassTutors
 );
 
-/**
- * LEGACY: REMOVE CLASS TUTOR
- * DELETE /assignments/sections/:sectionId/class-tutor
- */
 router.delete(
   "/sections/:sectionId/class-tutor",
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),

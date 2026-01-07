@@ -3,8 +3,8 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = "file:./dev.db"
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 // ==========================================
@@ -19,7 +19,7 @@ model User {
   password  String
   role      Role
   schoolId  String?
-  tutorId   String?  @unique // Links to Tutor for TEACHER role
+  tutorId   String?  @unique
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
@@ -77,10 +77,26 @@ model Grade {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
-  school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school    School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   sections  Section[]
+  subjects  GradeSubject[]  // MASTER list of all subjects available for this grade
   
   @@unique([schoolId, name])
+}
+
+// MASTER subjects at Grade level - all possible subjects for this grade
+model GradeSubject {
+  id        String   @id @default(uuid())
+  name      String
+  gradeId   String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  grade            Grade            @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  sectionSubjects  SectionSubject[] // Which sections have this subject
+  
+  @@unique([gradeId, name])
 }
 
 model Section {
@@ -92,24 +108,26 @@ model Section {
   updatedAt    DateTime @updatedAt
   
   grade            Grade                  @relation(fields: [gradeId], references: [id], onDelete: Cascade)
-  subjects         SectionSubject[]
-  classTutors      ClassTutorAssignment[] // Multiple class tutors per section
+  sectionSubjects  SectionSubject[]       // Subjects assigned to THIS section (subset of grade subjects)
+  classTutors      ClassTutorAssignment[]
   
   @@unique([gradeId, name])
 }
 
+// Links Section to GradeSubject - each section can have DIFFERENT subjects
 model SectionSubject {
-  id        String   @id @default(uuid())
-  name      String
-  sectionId String
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String   @id @default(uuid())
+  sectionId      String
+  gradeSubjectId String
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
   
   section          Section                  @relation(fields: [sectionId], references: [id], onDelete: Cascade)
-  tutorAssignments TutorSubjectAssignment[] // Multiple tutors can teach this subject
+  gradeSubject     GradeSubject             @relation(fields: [gradeSubjectId], references: [id], onDelete: Cascade)
+  tutorAssignments TutorSubjectAssignment[] // Tutors assigned to this subject in this section
   
-  @@unique([sectionId, name])
+  @@unique([sectionId, gradeSubjectId])
 }
 
 // ==========================================
@@ -127,14 +145,11 @@ model Tutor {
   updatedAt DateTime @updatedAt
   
   school              School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  classTutorSections  ClassTutorAssignment[]   // Sections where this tutor is a class tutor
-  subjectAssignments  TutorSubjectAssignment[] // Subjects this tutor teaches
-  user                User?                    // Linked User account for login
+  classTutorSections  ClassTutorAssignment[]
+  subjectAssignments  TutorSubjectAssignment[]
+  user                User?
 }
 
-// NEW: Many-to-many relationship for class tutors
-// One tutor can be class tutor of multiple sections
-// One section can have multiple class tutors
 model ClassTutorAssignment {
   id        String   @id @default(uuid())
   tutorId   String
@@ -146,10 +161,10 @@ model ClassTutorAssignment {
   tutor   Tutor   @relation(fields: [tutorId], references: [id], onDelete: Cascade)
   section Section @relation(fields: [sectionId], references: [id], onDelete: Cascade)
   
-  @@unique([tutorId, sectionId]) // Prevent duplicate assignments
+  @@unique([tutorId, sectionId])
 }
 
-// Multiple tutors can be assigned to teach subjects
+// Tutor assigned to a subject IN A SPECIFIC SECTION
 model TutorSubjectAssignment {
   id               String   @id @default(uuid())
   tutorId          String

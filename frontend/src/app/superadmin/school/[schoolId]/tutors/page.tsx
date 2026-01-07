@@ -2,14 +2,14 @@
 
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { Mail, Phone, User, Plus, Edit, Trash2, X, Eye, EyeOff, ArrowLeft, Settings } from "lucide-react";
+import { Plus, Edit, Trash2, X, ArrowLeft, Settings, Mail, Phone, User, Eye, EyeOff } from "lucide-react";
 import { api } from "@/lib/api";
 
 interface Tutor {
   id: string;
   name: string;
   email: string;
-  phone: string;
+  phone?: string;
 }
 
 interface Toast {
@@ -18,7 +18,7 @@ interface Toast {
   type: "success" | "error" | "info";
 }
 
-export default function TutorsManagementPage() {
+export default function TutorsPage() {
   const params = useParams();
   const router = useRouter();
   const schoolId = params.schoolId as string;
@@ -26,8 +26,9 @@ export default function TutorsManagementPage() {
   const [loading, setLoading] = useState(true);
   const [tutors, setTutors] = useState<Tutor[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
+  const [editingTutorId, setEditingTutorId] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
 
   const [tutorData, setTutorData] = useState({
     name: "",
@@ -35,13 +36,12 @@ export default function TutorsManagementPage() {
     phone: "",
     password: "",
   });
-  const [editingTutorId, setEditingTutorId] = useState<string | null>(null);
+
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [toastCounter, setToastCounter] = useState(0);
 
-  // Delete confirmation
   const [deleteConfirm, setDeleteConfirm] = useState<{
     isOpen: boolean;
     id: string | null;
@@ -55,7 +55,7 @@ export default function TutorsManagementPage() {
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 5000);
   };
 
-  const loadTutors = async () => {
+  const loadData = async () => {
     try {
       setLoading(true);
       const res = await api.get(`/schools/${schoolId}/tutors`);
@@ -69,7 +69,7 @@ export default function TutorsManagementPage() {
 
   useEffect(() => {
     if (schoolId) {
-      loadTutors();
+      loadData();
     }
   }, [schoolId]);
 
@@ -91,8 +91,6 @@ export default function TutorsManagementPage() {
       return;
     }
 
-    setValidationErrors({});
-
     try {
       setActionLoading(true);
 
@@ -104,15 +102,23 @@ export default function TutorsManagementPage() {
         });
         showToast("Tutor updated successfully");
       } else {
-        const res = await api.post(`/schools/${schoolId}/tutors`, tutorData);
-        showToast(`Tutor created! Password: ${res.data.temporaryPassword || "Check email"}`);
+        const res = await api.post(`/schools/${schoolId}/tutors`, {
+          name: tutorData.name,
+          email: tutorData.email,
+          phone: tutorData.phone,
+          password: tutorData.password || undefined,
+        });
+        if (res.data.temporaryPassword) {
+          showToast(`Tutor created! Temp password: ${res.data.temporaryPassword}`, "info");
+        } else {
+          showToast("Tutor created successfully");
+        }
       }
 
       closeModal();
-      loadTutors();
+      loadData();
     } catch (err: any) {
-      const errorMessage = err.response?.data?.message || "Operation failed";
-      setValidationErrors({ general: errorMessage });
+      setValidationErrors({ general: err.response?.data?.message || "Failed to save tutor" });
     } finally {
       setActionLoading(false);
     }
@@ -122,7 +128,7 @@ export default function TutorsManagementPage() {
     setTutorData({
       name: tutor.name,
       email: tutor.email,
-      phone: tutor.phone,
+      phone: tutor.phone || "",
       password: "",
     });
     setEditingTutorId(tutor.id);
@@ -138,9 +144,9 @@ export default function TutorsManagementPage() {
       await api.delete(`/schools/${schoolId}/tutors/${deleteConfirm.id}`);
       showToast("Tutor deleted successfully");
       setDeleteConfirm({ isOpen: false, id: null, name: "" });
-      loadTutors();
+      loadData();
     } catch (err: any) {
-      showToast(err.response?.data?.message || "Delete failed", "error");
+      showToast(err.response?.data?.message || "Failed to delete tutor", "error");
     } finally {
       setActionLoading(false);
     }
@@ -173,7 +179,7 @@ export default function TutorsManagementPage() {
   return (
     <div className="min-h-screen bg-slate-50">
       {/* Toast Notifications */}
-      <div className="fixed top-4 right-4 z-50 space-y-2">
+      <div className="fixed top-4 right-4 z-[100] space-y-2">
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -193,85 +199,87 @@ export default function TutorsManagementPage() {
         ))}
       </div>
 
-      {/* Header */}
-      <header className="bg-white border-b border-gray-200 px-6 py-4">
-        <div className="mx-auto max-w-5xl flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => router.push(`/superadmin/school/${schoolId}`)}
-              className="inline-flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back
-            </button>
-            <div>
-              <h1 className="text-xl font-semibold text-gray-900">Tutors Management</h1>
-              <p className="text-sm text-gray-500">Create and manage all tutors</p>
+      {/* Dark Header */}
+      <header className="bg-gray-900 text-white">
+        <div className="mx-auto max-w-5xl px-6 py-4 sm:px-8">
+          <div className="flex items-center justify-between">
+            {/* Left: Back button and Title */}
+            <div className="flex items-center gap-4">
+              <button
+                onClick={() => router.back()}
+                className="flex items-center justify-center h-10 w-10 rounded-full bg-gray-800 hover:bg-gray-700 transition-colors"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <div>
+                <h1 className="text-lg font-bold">Tutors Management</h1>
+                <p className="text-sm text-gray-400">Create and manage all tutors</p>
+              </div>
             </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => {
-                setValidationErrors({});
-                setIsModalOpen(true);
-              }}
-              className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
-            >
-              <Plus className="h-4 w-4" />
-              Create Tutor
-            </button>
-            <button
-              onClick={() => router.push(`/superadmin/school/${schoolId}/class-tutors`)}
-              className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-5 py-2.5 text-sm font-medium text-gray-900 hover:bg-gray-50"
-            >
-              <Settings className="h-4 w-4" />
-              Class Tutor
-            </button>
+
+            {/* Right: Action Buttons */}
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setIsModalOpen(true)}
+                className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors"
+              >
+                <Plus className="h-4 w-4" />
+                Create Tutor
+              </button>
+              <button
+                onClick={() => router.push(`/superadmin/school/${schoolId}/class-tutors`)}
+                className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors"
+              >
+                <Settings className="h-4 w-4" />
+                Class Tutor
+              </button>
+            </div>
           </div>
         </div>
       </header>
 
-      <div className="mx-auto max-w-5xl px-6 py-6 sm:px-8 sm:py-10">
-        {/* Created Tutors */}
+      {/* Main Content */}
+      <div className="mx-auto max-w-5xl px-6 py-8 sm:px-8">
         {tutors.length > 0 ? (
           <div>
-            <h2 className="mb-4 text-2xl font-semibold text-gray-900">Created Tutors</h2>
-            <div className="space-y-3">
+            <h2 className="text-xl font-bold text-gray-900 mb-6">Created Tutors</h2>
+            
+            {/* Tutor Cards */}
+            <div className="space-y-4">
               {tutors.map((tutor) => (
-                <div key={tutor.id} className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+                <div
+                  key={tutor.id}
+                  className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm"
+                >
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 text-gray-600">
-                        <User className="h-6 w-6" />
-                      </div>
-                      <div className="flex-1">
-                        <h4 className="text-base font-semibold text-gray-900">{tutor.name}</h4>
-                        <div className="mt-1 flex flex-wrap gap-4">
-                          <div className="flex items-center gap-1.5 text-sm text-gray-600">
-                            <Mail className="h-3.5 w-3.5 text-gray-400" />
-                            <span>{tutor.email || "No email"}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-sm text-gray-600">
-                            <Phone className="h-3.5 w-3.5 text-gray-400" />
-                            <span>{tutor.phone || "No phone"}</span>
-                          </div>
-                        </div>
-                      </div>
+                    {/* Tutor Info */}
+                    <div>
+                      <h3 className="text-base font-semibold text-gray-900 mb-1">{tutor.name}</h3>
+                      <p className="text-sm text-gray-600">
+                        <span className="text-gray-500">Email:</span> {tutor.email}
+                      </p>
+                      {tutor.phone && (
+                        <p className="text-sm text-gray-600">
+                          <span className="text-gray-500">Phone:</span> {tutor.phone}
+                        </p>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2 ml-4">
+
+                    {/* Action Buttons */}
+                    <div className="flex items-center gap-2">
                       <button
                         onClick={() => handleEditTutor(tutor)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-900 hover:bg-gray-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
                       >
                         <Edit className="h-4 w-4" />
-                        <span>Edit</span>
+                        Edit
                       </button>
                       <button
                         onClick={() => setDeleteConfirm({ isOpen: true, id: tutor.id, name: tutor.name })}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 transition-colors"
                       >
                         <Trash2 className="h-4 w-4" />
-                        <span>Delete</span>
+                        Delete
                       </button>
                     </div>
                   </div>
@@ -280,195 +288,199 @@ export default function TutorsManagementPage() {
             </div>
           </div>
         ) : (
-          <div className="rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 p-8 text-center">
-            <User className="mx-auto h-10 w-10 text-gray-300" />
-            <p className="mt-2 text-sm text-gray-500">No tutors created yet</p>
+          <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center">
+            <div className="mx-auto h-12 w-12 rounded-full bg-gray-100 flex items-center justify-center mb-4">
+              <User className="h-6 w-6 text-gray-400" />
+            </div>
+            <h3 className="text-lg font-semibold text-gray-900 mb-2">No Tutors Yet</h3>
+            <p className="text-gray-500 mb-4">Start by creating your first tutor</p>
             <button
               onClick={() => setIsModalOpen(true)}
-              className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-gray-900 hover:text-gray-700"
+              className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
             >
               <Plus className="h-4 w-4" />
-              Create your first tutor
+              Create First Tutor
             </button>
           </div>
         )}
+      </div>
 
-        {/* Create/Edit Tutor Modal */}
-        {isModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-            <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-lg">
-              <div className="mb-6 flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-gray-900">
-                  {editingTutorId ? "Edit Tutor" : "Create Tutor"}
-                </h3>
-                <button onClick={closeModal} className="text-gray-500 hover:text-gray-900">
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
+      {/* Delete Confirmation Modal */}
+      {deleteConfirm.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-lg">
+            <h3 className="text-lg font-semibold text-gray-900 mb-2">Delete Tutor</h3>
+            <p className="text-sm text-gray-600 mb-6">
+              Are you sure you want to delete <strong>{deleteConfirm.name}</strong>? This action cannot be undone.
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setDeleteConfirm({ isOpen: false, id: null, name: "" })}
+                disabled={actionLoading}
+                className="flex-1 rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDeleteTutor}
+                disabled={actionLoading}
+                className="flex-1 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {actionLoading ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-              <div className="space-y-4">
-                {/* Tutor Name */}
-                <div>
-                  <label className="block text-sm font-medium text-gray-900 mb-2">
-                    Tutor Name <span className="text-red-600">*</span>
-                  </label>
-                  <div className="relative">
-                    <User className="absolute left-4 top-3 h-5 w-5 text-gray-400" />
-                    <input
-                      type="text"
-                      value={tutorData.name}
-                      onChange={(e) => {
-                        setTutorData({ ...tutorData, name: e.target.value });
-                        if (validationErrors.name) {
-                          setValidationErrors({ ...validationErrors, name: "" });
-                        }
-                      }}
-                      placeholder="e.g., Ms. Smith, Dr. Johnson"
-                      className={`w-full pl-12 pr-4 py-2 rounded-lg border text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-900 ${
-                        validationErrors.name ? "border-red-500" : "border-gray-300 focus:border-gray-900"
-                      }`}
-                    />
-                  </div>
-                  {validationErrors.name && <p className="mt-1 text-xs text-red-600">{validationErrors.name}</p>}
+      {/* Create/Edit Tutor Modal */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-lg">
+            {/* Modal Header */}
+            <div className="mb-6 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-gray-900">
+                {editingTutorId ? "Edit Tutor" : "Create Tutor"}
+              </h3>
+              <button onClick={closeModal} className="text-gray-400 hover:text-gray-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {/* Tutor Name Input */}
+              <div>
+                <label className="block text-sm font-medium text-gray-900 mb-2">
+                  Tutor Name <span className="text-red-600">*</span>
+                </label>
+                <div className="relative">
+                  <User className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <input
+                    type="text"
+                    value={tutorData.name}
+                    onChange={(e) => {
+                      setTutorData({ ...tutorData, name: e.target.value });
+                      if (validationErrors.name) {
+                        setValidationErrors({ ...validationErrors, name: "" });
+                      }
+                    }}
+                    placeholder="e.g., Ms. Smith, Dr. Johnson"
+                    className={`w-full pl-10 pr-4 py-3 rounded-lg border text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent ${
+                      validationErrors.name ? "border-red-500" : "border-gray-300"
+                    }`}
+                  />
                 </div>
-
-                {/* Email */}
-                <div>
-                  <label className="block text-sm font-medium text-gray-900 mb-2">
-                    Email Address <span className="text-red-600">*</span>
-                  </label>
-                  <div className="relative">
-                    <Mail className="absolute left-4 top-3 h-5 w-5 text-gray-400" />
-                    <input
-                      type="email"
-                      value={tutorData.email}
-                      onChange={(e) => {
-                        setTutorData({ ...tutorData, email: e.target.value });
-                        if (validationErrors.email) {
-                          setValidationErrors({ ...validationErrors, email: "" });
-                        }
-                      }}
-                      placeholder="tutor@example.com"
-                      className={`w-full pl-12 pr-4 py-2 rounded-lg border text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-900 ${
-                        validationErrors.email ? "border-red-500" : "border-gray-300 focus:border-gray-900"
-                      }`}
-                    />
-                  </div>
-                  {validationErrors.email && <p className="mt-1 text-xs text-red-600">{validationErrors.email}</p>}
-                </div>
-
-                {/* Phone */}
-                <div>
-                  <label className="block text-sm font-medium text-gray-900 mb-2">
-                    Phone Number <span className="text-red-600">*</span>
-                  </label>
-                  <div className="relative">
-                    <Phone className="absolute left-4 top-3 h-5 w-5 text-gray-400" />
-                    <input
-                      type="tel"
-                      value={tutorData.phone}
-                      onChange={(e) => {
-                        setTutorData({ ...tutorData, phone: e.target.value });
-                        if (validationErrors.phone) {
-                          setValidationErrors({ ...validationErrors, phone: "" });
-                        }
-                      }}
-                      placeholder="+1 (555) 123-4567"
-                      className={`w-full pl-12 pr-4 py-2 rounded-lg border text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-900 ${
-                        validationErrors.phone ? "border-red-500" : "border-gray-300 focus:border-gray-900"
-                      }`}
-                    />
-                  </div>
-                  {validationErrors.phone && <p className="mt-1 text-xs text-red-600">{validationErrors.phone}</p>}
-                </div>
-
-                {/* Password (only for create) */}
-                {!editingTutorId && (
-                  <div>
-                    <label className="block text-sm font-medium text-gray-900 mb-2">Password</label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? "text" : "password"}
-                        value={tutorData.password}
-                        onChange={(e) => setTutorData({ ...tutorData, password: e.target.value })}
-                        placeholder="Enter password (optional)"
-                        className="w-full pl-4 pr-12 py-2 rounded-lg border border-gray-300 text-sm text-gray-900 placeholder-gray-500 focus:border-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-4 top-3 text-gray-400 hover:text-gray-600"
-                      >
-                        {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
-                      </button>
-                    </div>
-                  </div>
+                {validationErrors.name && (
+                  <p className="mt-1 text-xs text-red-600">{validationErrors.name}</p>
                 )}
               </div>
 
-              {/* Error Display */}
-              {validationErrors.general && (
-                <div className="mt-6 p-4 bg-red-50 border border-red-200 rounded-lg">
-                  <p className="text-sm text-red-700">{validationErrors.general}</p>
+              {/* Email Address Input */}
+              <div>
+                <label className="block text-sm font-medium text-gray-900 mb-2">
+                  Email Address <span className="text-red-600">*</span>
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <input
+                    type="email"
+                    value={tutorData.email}
+                    onChange={(e) => {
+                      setTutorData({ ...tutorData, email: e.target.value });
+                      if (validationErrors.email) {
+                        setValidationErrors({ ...validationErrors, email: "" });
+                      }
+                    }}
+                    placeholder="tutor@example.com"
+                    className={`w-full pl-10 pr-4 py-3 rounded-lg border text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent ${
+                      validationErrors.email ? "border-red-500" : "border-gray-300"
+                    }`}
+                  />
+                </div>
+                {validationErrors.email && (
+                  <p className="mt-1 text-xs text-red-600">{validationErrors.email}</p>
+                )}
+              </div>
+
+              {/* Phone Number Input */}
+              <div>
+                <label className="block text-sm font-medium text-gray-900 mb-2">
+                  Phone Number <span className="text-red-600">*</span>
+                </label>
+                <div className="relative">
+                  <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <input
+                    type="tel"
+                    value={tutorData.phone}
+                    onChange={(e) => {
+                      setTutorData({ ...tutorData, phone: e.target.value });
+                      if (validationErrors.phone) {
+                        setValidationErrors({ ...validationErrors, phone: "" });
+                      }
+                    }}
+                    placeholder="+1 (555) 123-4567"
+                    className={`w-full pl-10 pr-4 py-3 rounded-lg border text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent ${
+                      validationErrors.phone ? "border-red-500" : "border-gray-300"
+                    }`}
+                  />
+                </div>
+                {validationErrors.phone && (
+                  <p className="mt-1 text-xs text-red-600">{validationErrors.phone}</p>
+                )}
+              </div>
+
+              {/* Password Input (only for create) */}
+              {!editingTutorId && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-900 mb-2">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      value={tutorData.password}
+                      onChange={(e) => setTutorData({ ...tutorData, password: e.target.value })}
+                      placeholder="Enter password"
+                      className="w-full pl-4 pr-12 py-3 rounded-lg border border-gray-300 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                    >
+                      {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {/* Actions */}
-              <div className="mt-6 flex gap-3">
-                <button
-                  onClick={closeModal}
-                  disabled={actionLoading}
-                  className="flex-1 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleCreateTutor}
-                  disabled={actionLoading}
-                  className="flex-1 rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-50"
-                >
-                  {actionLoading ? "Saving..." : editingTutorId ? "Update" : "Create"}
-                </button>
-              </div>
+              {validationErrors.general && (
+                <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
+                  <p className="text-sm text-red-700">{validationErrors.general}</p>
+                </div>
+              )}
+            </div>
+
+            {/* Actions */}
+            <div className="mt-6 flex gap-3">
+              <button
+                onClick={closeModal}
+                disabled={actionLoading}
+                className="flex-1 rounded-lg border border-gray-300 px-4 py-3 text-sm font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleCreateTutor}
+                disabled={actionLoading}
+                className="flex-1 rounded-lg bg-gray-900 px-4 py-3 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-50"
+              >
+                {actionLoading ? "Saving..." : editingTutorId ? "Update" : "Create"}
+              </button>
             </div>
           </div>
-        )}
-
-        {/* Delete Confirmation Modal */}
-        {deleteConfirm.isOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-            <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-lg">
-              <div className="flex items-center justify-center w-12 h-12 mx-auto mb-4 rounded-full bg-red-100">
-                <Trash2 className="h-6 w-6 text-red-600" />
-              </div>
-
-              <h3 className="text-lg font-semibold text-gray-900 text-center mb-2">Delete Tutor</h3>
-
-              <p className="text-sm text-gray-600 text-center mb-6">
-                Are you sure you want to delete <span className="font-semibold text-gray-900">{deleteConfirm.name}</span>?
-                This will also remove all their assignments.
-              </p>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setDeleteConfirm({ isOpen: false, id: null, name: "" })}
-                  disabled={actionLoading}
-                  className="flex-1 rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleDeleteTutor}
-                  disabled={actionLoading}
-                  className="flex-1 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                >
-                  {actionLoading ? "Deleting..." : "Delete"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
