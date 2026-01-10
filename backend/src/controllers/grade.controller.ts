@@ -5,14 +5,14 @@ import { Role } from "@prisma/client";
 
 /* ================= CREATE GRADE ================= */
 /**
- * Creates a grade with MASTER subjects at grade level
+ * Creates a grade with subjects from school-level master list
  * Sections are created WITHOUT subjects initially
  * Subjects must be assigned to sections separately
  * 
  * Body: {
  *   gradeName: string,
  *   order?: number,
- *   subjects: string[],     // Master subjects for the grade
+ *   subjects: string[],     // Subjects to create at SCHOOL level (if they don't exist)
  *   sections: [{ name: string, subjects?: string[] }]  // Optional: assign subjects to sections
  * }
  */
@@ -50,21 +50,33 @@ export const createGrade: RequestHandler = async (req, res) => {
           name: gradeName,
           schoolId,
           order: gradeOrder,
-          isActive: true,
         },
       });
 
-      // 2. Create grade-level MASTER subjects
-      const createdSubjects: any[] = [];
+      // 2. Get or create school-level subjects
+      const schoolSubjects: any[] = [];
       for (const subjectName of subjects) {
-        const gradeSubject = await tx.gradeSubject.create({
-          data: {
-            name: subjectName.trim(),
-            gradeId: grade.id,
-            isActive: true,
+        const trimmedName = subjectName.trim();
+        
+        // Check if subject already exists at school level
+        let schoolSubject = await tx.schoolSubject.findFirst({
+          where: {
+            schoolId,
+            name: { equals: trimmedName, mode: 'insensitive' },
           },
         });
-        createdSubjects.push(gradeSubject);
+
+        // Create if doesn't exist
+        if (!schoolSubject) {
+          schoolSubject = await tx.schoolSubject.create({
+            data: {
+              name: trimmedName,
+              schoolId,
+            },
+          });
+        }
+        
+        schoolSubjects.push(schoolSubject);
       }
 
       // 3. Create sections
@@ -74,36 +86,34 @@ export const createGrade: RequestHandler = async (req, res) => {
           data: {
             name: sectionData.name,
             gradeId: grade.id,
-            isActive: true,
           },
         });
 
-        // 4. If section has subjects specified, assign them; otherwise assign ALL grade subjects
+        // 4. If section has subjects specified, assign them; otherwise assign ALL specified subjects
         const sectionSubjectNames = sectionData.subjects && sectionData.subjects.length > 0
           ? sectionData.subjects
-          : subjects; // Default: all grade subjects
+          : subjects; // Default: all specified subjects
 
         const sectionSubjects: any[] = [];
         for (const subjectName of sectionSubjectNames) {
-          const gradeSubject = createdSubjects.find(
+          const schoolSubject = schoolSubjects.find(
             s => s.name.toLowerCase() === subjectName.trim().toLowerCase()
           );
-          if (gradeSubject) {
+          if (schoolSubject) {
             const sectionSubject = await tx.sectionSubject.create({
               data: {
                 sectionId: section.id,
-                gradeSubjectId: gradeSubject.id,
-                isActive: true,
+                schoolSubjectId: schoolSubject.id,
               },
             });
-            sectionSubjects.push({ ...sectionSubject, name: gradeSubject.name });
+            sectionSubjects.push({ ...sectionSubject, name: schoolSubject.name });
           }
         }
 
         createdSections.push({ ...section, subjects: sectionSubjects });
       }
 
-      return { grade, subjects: createdSubjects, sections: createdSections };
+      return { grade, subjects: schoolSubjects, sections: createdSections };
     });
 
     await logAudit({
@@ -145,18 +155,11 @@ export const listGrades: RequestHandler = async (req, res) => {
     const { schoolId } = req.params;
 
     const grades = await prisma.grade.findMany({
-      where: { schoolId, isActive: true },
+      where: { schoolId },
       include: {
-        // Grade-level MASTER subjects
-        subjects: {
-          where: { isActive: true },
-          orderBy: { name: 'asc' },
-        },
         sections: {
-          where: { isActive: true },
           include: {
             classTutors: {
-              where: { isActive: true },
               include: {
                 tutor: { select: { id: true, name: true, email: true } },
               },
@@ -164,11 +167,9 @@ export const listGrades: RequestHandler = async (req, res) => {
             },
             // Section-specific subjects with tutor assignments
             sectionSubjects: {
-              where: { isActive: true },
               include: {
-                gradeSubject: true,
+                schoolSubject: true,
                 tutorAssignments: {
-                  where: { isActive: true },
                   include: {
                     tutor: { select: { id: true, name: true, email: true } },
                   },
@@ -182,29 +183,34 @@ export const listGrades: RequestHandler = async (req, res) => {
       orderBy: { order: 'asc' },
     });
 
+    // Get all school subjects for reference
+    const schoolSubjects = await prisma.schoolSubject.findMany({
+      where: { schoolId },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+
     // Transform response
     const gradesFormatted = grades.map(grade => ({
       id: grade.id,
       name: grade.name,
       order: grade.order,
-      isActive: grade.isActive,
-      // MASTER subjects at grade level
-      subjects: grade.subjects.map(s => ({ id: s.id, name: s.name })),
+      // Available subjects at school level
+      availableSubjects: schoolSubjects,
       sections: grade.sections.map(section => ({
         id: section.id,
         name: section.name,
-        isActive: section.isActive,
         gradeId: section.gradeId,
         classTutors: section.classTutors.map(ct => ({
           assignmentId: ct.id,
           ...ct.tutor,
         })),
         classTutor: section.classTutors[0]?.tutor || null,
-        // Subjects assigned to THIS section (may be subset of grade subjects)
+        // Subjects assigned to THIS section
         subjects: section.sectionSubjects.map(ss => ({
           id: ss.id,
-          gradeSubjectId: ss.gradeSubjectId,
-          name: ss.gradeSubject.name,
+          schoolSubjectId: ss.schoolSubjectId,
+          name: ss.schoolSubject.name,
           tutor: ss.tutorAssignments[0]?.tutor || null,
           tutors: ss.tutorAssignments.map(ta => ta.tutor),
         })),
@@ -227,25 +233,17 @@ export const getGrade: RequestHandler = async (req, res) => {
       where: { id: gradeId },
       include: {
         school: { select: { id: true, name: true, code: true } },
-        subjects: {
-          where: { isActive: true },
-          orderBy: { name: 'asc' },
-        },
         sections: {
-          where: { isActive: true },
           include: {
             classTutors: {
-              where: { isActive: true },
               include: {
                 tutor: { select: { id: true, name: true, email: true } },
               },
             },
             sectionSubjects: {
-              where: { isActive: true },
               include: {
-                gradeSubject: true,
+                schoolSubject: true,
                 tutorAssignments: {
-                  where: { isActive: true },
                   include: {
                     tutor: { select: { id: true, name: true, email: true } },
                   },
@@ -262,18 +260,31 @@ export const getGrade: RequestHandler = async (req, res) => {
       return res.status(404).json({ message: "Grade not found" });
     }
 
+    // Get school subjects
+    const schoolSubjects = await prisma.schoolSubject.findMany({
+      where: { schoolId: grade.schoolId },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+
     res.json({
-      ...grade,
-      subjects: grade.subjects.map(s => ({ id: s.id, name: s.name })),
+      id: grade.id,
+      name: grade.name,
+      order: grade.order,
+      school: grade.school,
+      availableSubjects: schoolSubjects,
       sections: grade.sections.map(section => ({
         id: section.id,
         name: section.name,
-        classTutors: section.classTutors.map(ct => ct.tutor),
+        classTutors: section.classTutors.map(ct => ({
+          assignmentId: ct.id,
+          ...ct.tutor,
+        })),
         classTutor: section.classTutors[0]?.tutor || null,
         subjects: section.sectionSubjects.map(ss => ({
           id: ss.id,
-          gradeSubjectId: ss.gradeSubjectId,
-          name: ss.gradeSubject.name,
+          schoolSubjectId: ss.schoolSubjectId,
+          name: ss.schoolSubject.name,
           tutor: ss.tutorAssignments[0]?.tutor || null,
           tutors: ss.tutorAssignments.map(ta => ta.tutor),
         })),
@@ -286,267 +297,232 @@ export const getGrade: RequestHandler = async (req, res) => {
 };
 
 /* ================= UPDATE GRADE ================= */
-/**
- * Update grade with master subjects
- * Updating subjects does NOT automatically update section subjects
- */
 export const updateGrade: RequestHandler = async (req, res) => {
   try {
+    console.log('=== UPDATE GRADE CALLED ===');
+    console.log('Params:', req.params);
+    console.log('Body:', JSON.stringify(req.body, null, 2));
+    
     const { gradeId } = req.params;
-    const { gradeName, name, order, isActive, subjects, sections } = req.body;
+    const { name, order, gradeName, subjects, sections } = req.body;
 
-    const newGradeName = gradeName || name;
+    console.log('Extracted values:');
+    console.log('- gradeId:', gradeId);
+    console.log('- name:', name);
+    console.log('- order:', order);
+    console.log('- gradeName:', gradeName);
+    console.log('- subjects:', subjects);
+    console.log('- sections:', sections);
 
     const existingGrade = await prisma.grade.findUnique({
       where: { id: gradeId },
       include: {
-        subjects: { where: { isActive: true } },
         sections: {
-          where: { isActive: true },
           include: {
-            sectionSubjects: { where: { isActive: true } },
+            sectionSubjects: true,
           },
         },
       },
     });
 
     if (!existingGrade) {
+      console.error('Grade not found:', gradeId);
       return res.status(404).json({ message: "Grade not found" });
     }
 
-    if (newGradeName && newGradeName !== existingGrade.name) {
-      const nameConflict = await prisma.grade.findFirst({
+    console.log('Existing grade found:', existingGrade.name);
+    console.log('Existing sections:', existingGrade.sections.length);
+
+    // Determine if this is a simple update (name/order only) or full update (with sections)
+    const isFullUpdate = sections && sections.length > 0;
+    const gradeNameToUse = gradeName || name;
+
+    console.log('Update type:', isFullUpdate ? 'FULL UPDATE' : 'SIMPLE UPDATE');
+    console.log('Grade name to use:', gradeNameToUse);
+
+    // Check name uniqueness if changing
+    if (gradeNameToUse && gradeNameToUse !== existingGrade.name) {
+      const nameExists = await prisma.grade.findFirst({
         where: {
           schoolId: existingGrade.schoolId,
-          name: newGradeName,
+          name: gradeNameToUse,
           id: { not: gradeId },
         },
       });
-      if (nameConflict) {
-        return res.status(409).json({ message: "A grade with this name already exists" });
+      if (nameExists) {
+        console.error('Grade name conflict:', gradeNameToUse);
+        return res.status(409).json({ message: "Grade name already exists in this school" });
       }
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      const changes = {
-        subjectsAdded: 0,
-        subjectsRemoved: 0,
-        sectionsAdded: 0,
-        sectionsUpdated: 0,
-        sectionsDeleted: 0,
-      };
-
-      // 1. Update grade basic info
-      const updatedGrade = await tx.grade.update({
+    if (!isFullUpdate) {
+      // Simple update - just name and/or order
+      console.log('Performing simple update...');
+      const updatedGrade = await prisma.grade.update({
         where: { id: gradeId },
         data: {
-          ...(newGradeName && { name: newGradeName }),
+          ...(gradeNameToUse !== undefined && { name: gradeNameToUse }),
           ...(order !== undefined && { order }),
-          ...(isActive !== undefined && { isActive }),
         },
       });
 
-      // 2. Update grade-level MASTER subjects
-      if (subjects && Array.isArray(subjects)) {
-        const currentSubjectNames = existingGrade.subjects.map(s => s.name.toLowerCase());
-        const newSubjectNames = (subjects as string[]).map(s => s.toLowerCase());
+      await logAudit({
+        action: "UPDATE_GRADE",
+        actorId: req.user!.userId,
+        actorRole: req.user!.role as Role,
+        actorEmail: req.user!.email,
+        entity: "Grade",
+        entityId: gradeId,
+        metadata: { changes: { name: gradeNameToUse, order } },
+      });
 
-        // Add new subjects to grade master list
-        for (const subjectName of subjects as string[]) {
-          if (!currentSubjectNames.includes(subjectName.toLowerCase())) {
-            // Check for inactive subject to reactivate
-            const inactiveSubject = await tx.gradeSubject.findFirst({
-              where: { gradeId, name: { equals: subjectName, mode: 'insensitive' }, isActive: false },
-            });
+      console.log('Simple update complete');
+      return res.json(updatedGrade);
+    }
 
-            if (inactiveSubject) {
-              await tx.gradeSubject.update({
-                where: { id: inactiveSubject.id },
-                data: { isActive: true },
-              });
-            } else {
-              await tx.gradeSubject.create({
-                data: {
-                  name: subjectName.trim(),
-                  gradeId,
-                  isActive: true,
-                },
-              });
-            }
-            changes.subjectsAdded++;
-          }
-        }
+    // Full update with sections and subjects
+    console.log('Starting full update transaction...');
+    const result = await prisma.$transaction(async (tx) => {
+      // 1. Update grade name/order
+      const updatedGrade = await tx.grade.update({
+        where: { id: gradeId },
+        data: {
+          ...(gradeNameToUse !== undefined && { name: gradeNameToUse }),
+          ...(order !== undefined && { order }),
+        },
+      });
 
-        // Remove subjects not in new list from grade master (soft delete)
-        for (const subject of existingGrade.subjects) {
-          if (!newSubjectNames.includes(subject.name.toLowerCase())) {
-            await tx.gradeSubject.update({
-              where: { id: subject.id },
-              data: { isActive: false },
-            });
-            // Also deactivate from all sections
-            await tx.sectionSubject.updateMany({
-              where: { gradeSubjectId: subject.id },
-              data: { isActive: false },
-            });
-            changes.subjectsRemoved++;
-          }
-        }
-      }
-
-      // 3. Update sections
-      if (sections && Array.isArray(sections)) {
-        // Get all current grade subjects for reference
-        const allGradeSubjects = await tx.gradeSubject.findMany({
-          where: { gradeId, isActive: true },
-        });
-
-        const incomingSectionIds = sections.filter((s: any) => s.id).map((s: any) => s.id);
-
-        // Delete sections not in incoming list
-        const sectionsToDelete = existingGrade.sections.filter(
-          s => !incomingSectionIds.includes(s.id)
-        );
-        for (const section of sectionsToDelete) {
-          await tx.section.update({
-            where: { id: section.id },
-            data: { isActive: false },
+      // 2. Get or create school-level subjects
+      const schoolSubjects: any[] = [];
+      if (subjects && subjects.length > 0) {
+        for (const subjectName of subjects) {
+          const trimmedName = subjectName.trim();
+          
+          let schoolSubject = await tx.schoolSubject.findFirst({
+            where: {
+              schoolId: existingGrade.schoolId,
+              name: { equals: trimmedName, mode: 'insensitive' },
+            },
           });
-          await tx.sectionSubject.updateMany({
-            where: { sectionId: section.id },
-            data: { isActive: false },
-          });
-          changes.sectionsDeleted++;
-        }
 
-        // Process incoming sections
-        for (const sectionData of sections) {
-          if (sectionData.id) {
-            // UPDATE EXISTING SECTION
-            const existingSection = existingGrade.sections.find(s => s.id === sectionData.id);
-            
-            // Update section name if changed
-            if (existingSection && sectionData.name !== existingSection.name) {
-              await tx.section.update({
-                where: { id: sectionData.id },
-                data: { name: sectionData.name },
-              });
-            }
-
-            // UPDATE SECTION SUBJECTS if provided
-            if (sectionData.subjects && Array.isArray(sectionData.subjects)) {
-              const sectionSubjectNames = sectionData.subjects.map((s: any) => 
-                typeof s === 'string' ? s.toLowerCase() : s.name?.toLowerCase()
-              ).filter(Boolean);
-
-              // Get current section subjects
-              const currentSectionSubjects = await tx.sectionSubject.findMany({
-                where: { sectionId: sectionData.id },
-                include: { gradeSubject: true },
-              });
-
-              const currentSubjectNames = currentSectionSubjects
-                .filter(ss => ss.isActive)
-                .map(ss => ss.gradeSubject.name.toLowerCase());
-
-              // Add new subjects to section
-              for (const subjectName of sectionData.subjects) {
-                const normalizedName = (typeof subjectName === 'string' ? subjectName : subjectName.name).toLowerCase();
-                
-                if (!currentSubjectNames.includes(normalizedName)) {
-                  const gradeSubject = allGradeSubjects.find(
-                    gs => gs.name.toLowerCase() === normalizedName
-                  );
-                  
-                  if (gradeSubject) {
-                    // Check if exists but inactive
-                    const existingSS = currentSectionSubjects.find(
-                      ss => ss.gradeSubjectId === gradeSubject.id
-                    );
-                    
-                    if (existingSS) {
-                      await tx.sectionSubject.update({
-                        where: { id: existingSS.id },
-                        data: { isActive: true },
-                      });
-                    } else {
-                      await tx.sectionSubject.create({
-                        data: {
-                          sectionId: sectionData.id,
-                          gradeSubjectId: gradeSubject.id,
-                          isActive: true,
-                        },
-                      });
-                    }
-                  }
-                }
-              }
-
-              // Remove subjects not in new list
-              for (const ss of currentSectionSubjects) {
-                if (ss.isActive && !sectionSubjectNames.includes(ss.gradeSubject.name.toLowerCase())) {
-                  await tx.sectionSubject.update({
-                    where: { id: ss.id },
-                    data: { isActive: false },
-                  });
-                }
-              }
-            }
-
-            changes.sectionsUpdated++;
-          } else {
-            // CREATE NEW SECTION
-            const newSection = await tx.section.create({
+          if (!schoolSubject) {
+            schoolSubject = await tx.schoolSubject.create({
               data: {
-                name: sectionData.name,
-                gradeId,
-                isActive: true,
+                name: trimmedName,
+                schoolId: existingGrade.schoolId,
               },
             });
-
-            // Assign subjects to new section
-            if (sectionData.subjects && Array.isArray(sectionData.subjects)) {
-              for (const subjectName of sectionData.subjects) {
-                const normalizedName = (typeof subjectName === 'string' ? subjectName : subjectName.name).toLowerCase();
-                const gradeSubject = allGradeSubjects.find(
-                  gs => gs.name.toLowerCase() === normalizedName
-                );
-                if (gradeSubject) {
-                  await tx.sectionSubject.create({
-                    data: {
-                      sectionId: newSection.id,
-                      gradeSubjectId: gradeSubject.id,
-                      isActive: true,
-                    },
-                  });
-                }
-              }
-            }
-            changes.sectionsAdded++;
           }
+          
+          schoolSubjects.push(schoolSubject);
         }
       }
 
-      return { grade: updatedGrade, changes };
+      // 3. Handle sections
+      const existingSectionIds = existingGrade.sections.map(s => s.id);
+      const updatedSectionIds: string[] = [];
+      const updatedSections: any[] = [];
+
+      console.log('Processing sections...');
+      console.log('Existing section IDs:', existingSectionIds);
+
+      for (const sectionData of sections) {
+        console.log('\n--- Processing section:', sectionData.name);
+        console.log('Section data:', sectionData);
+        
+        let section;
+
+        if (sectionData.id && existingSectionIds.includes(sectionData.id)) {
+          // Update existing section
+          console.log('Updating existing section:', sectionData.id);
+          section = await tx.section.update({
+            where: { id: sectionData.id },
+            data: { name: sectionData.name },
+          });
+          updatedSectionIds.push(section.id);
+        } else {
+          // Create new section
+          console.log('Creating new section:', sectionData.name);
+          section = await tx.section.create({
+            data: {
+              name: sectionData.name,
+              gradeId: updatedGrade.id,
+            },
+          });
+          updatedSectionIds.push(section.id); // FIX: Add new section to tracked IDs
+        }
+
+        console.log('Section ID:', section.id);
+
+        // 4. Update section subjects
+        // Get current subjects for this section
+        const currentSectionSubjects = await tx.sectionSubject.findMany({
+          where: { sectionId: section.id },
+          include: { schoolSubject: true },
+        });
+
+        const currentSubjectNames = currentSectionSubjects.map(ss => ss.schoolSubject.name.toLowerCase());
+        const newSubjectNames = (sectionData.subjects || []).map((s: string) => s.toLowerCase());
+
+        console.log('Current subjects:', currentSubjectNames);
+        console.log('New subjects:', newSubjectNames);
+
+        // Remove subjects not in new list
+        for (const ss of currentSectionSubjects) {
+          if (!newSubjectNames.includes(ss.schoolSubject.name.toLowerCase())) {
+            console.log('Deleting subject:', ss.schoolSubject.name);
+            await tx.sectionSubject.delete({ where: { id: ss.id } });
+          }
+        }
+
+        // Add new subjects
+        const sectionSubjects: any[] = [];
+        for (const subjectName of (sectionData.subjects || [])) {
+          if (!currentSubjectNames.includes(subjectName.toLowerCase())) {
+            console.log('Adding subject:', subjectName);
+            const schoolSubject = schoolSubjects.find(
+              s => s.name.toLowerCase() === subjectName.toLowerCase()
+            );
+            if (schoolSubject) {
+              const sectionSubject = await tx.sectionSubject.create({
+                data: {
+                  sectionId: section.id,
+                  schoolSubjectId: schoolSubject.id,
+                },
+              });
+              sectionSubjects.push({ ...sectionSubject, name: schoolSubject.name });
+              console.log('Subject added:', schoolSubject.name);
+            } else {
+              console.warn('School subject not found:', subjectName);
+            }
+          } else {
+            console.log('Subject already exists, keeping:', subjectName);
+          }
+        }
+
+        console.log('Section subjects updated:', sectionSubjects.length, 'added');
+        updatedSections.push({ ...section, subjects: sectionSubjects });
+      }
+
+      // 5. Delete sections that are no longer in the update
+      const sectionsToDelete = existingSectionIds.filter(id => !updatedSectionIds.includes(id));
+      console.log('\nSections to delete:', sectionsToDelete);
+      if (sectionsToDelete.length > 0) {
+        console.log('Deleting sections:', sectionsToDelete);
+        await tx.section.deleteMany({
+          where: { id: { in: sectionsToDelete } },
+        });
+      }
+
+      console.log('\nTransaction complete!');
+      console.log('Updated sections count:', updatedSections.length);
+      return { grade: updatedGrade, subjects: schoolSubjects, sections: updatedSections };
     });
 
-    // Fetch final state
-    const finalGrade = await prisma.grade.findUnique({
-      where: { id: gradeId },
-      include: {
-        subjects: { where: { isActive: true }, orderBy: { name: 'asc' } },
-        sections: { 
-          where: { isActive: true }, 
-          orderBy: { name: 'asc' },
-          include: {
-            sectionSubjects: {
-              where: { isActive: true },
-              include: { gradeSubject: true },
-            },
-          },
-        },
-      },
-    });
+    console.log('\n=== UPDATE COMPLETE ===');
+    console.log('Grade:', result.grade.name);
+    console.log('Subjects:', result.subjects.map(s => s.name).join(', '));
+    console.log('Sections:', result.sections.length);
 
     await logAudit({
       action: "UPDATE_GRADE",
@@ -556,28 +532,27 @@ export const updateGrade: RequestHandler = async (req, res) => {
       entity: "Grade",
       entityId: gradeId,
       metadata: {
-        gradeName: finalGrade!.name,
-        changes: result.changes,
+        gradeName: result.grade.name,
+        subjectsCount: result.subjects.length,
+        sectionsCount: result.sections.length,
       },
     });
 
-    res.json({
-      id: finalGrade!.id,
-      name: finalGrade!.name,
-      order: finalGrade!.order,
-      subjects: finalGrade!.subjects.map(s => ({ id: s.id, name: s.name })),
-      sections: finalGrade!.sections.map(s => ({ 
+    const response = {
+      id: result.grade.id,
+      name: result.grade.name,
+      order: result.grade.order,
+      subjects: result.subjects.map(s => ({ id: s.id, name: s.name })),
+      sections: result.sections.map(s => ({ 
         id: s.id, 
         name: s.name,
-        subjects: s.sectionSubjects.map(ss => ({ 
-          id: ss.id, 
-          gradeSubjectId: ss.gradeSubjectId,
-          name: ss.gradeSubject.name 
-        })),
+        subjects: s.subjects.map((sub: any) => ({ id: sub.id, name: sub.name }))
       })),
-      changes: result.changes,
       message: "Grade updated successfully",
-    });
+    };
+
+    console.log('Response:', JSON.stringify(response, null, 2));
+    res.json(response);
   } catch (error) {
     console.error("Update grade error:", error);
     res.status(500).json({ message: "Failed to update grade" });
@@ -589,10 +564,27 @@ export const deleteGrade: RequestHandler = async (req, res) => {
   try {
     const { gradeId } = req.params;
 
-    const grade = await prisma.grade.findUnique({ where: { id: gradeId } });
+    const grade = await prisma.grade.findUnique({
+      where: { id: gradeId },
+      include: {
+        _count: {
+          select: { sections: true },
+        },
+      },
+    });
 
     if (!grade) {
       return res.status(404).json({ message: "Grade not found" });
+    }
+
+    if (grade._count.sections > 0) {
+      const { force } = req.query;
+      if (force !== "true") {
+        return res.status(400).json({
+          message: `Grade has ${grade._count.sections} sections. Use ?force=true to delete anyway.`,
+          hasSections: true,
+        });
+      }
     }
 
     await prisma.grade.delete({ where: { id: gradeId } });
@@ -614,12 +606,15 @@ export const deleteGrade: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= SECTION MANAGEMENT ================= */
+/* ================= SECTIONS ================= */
 
-export const addSection: RequestHandler = async (req, res) => {
+/**
+ * Create a section in a grade
+ */
+export const createSection: RequestHandler = async (req, res) => {
   try {
     const { gradeId } = req.params;
-    const { name, subjects: subjectNames } = req.body;
+    const { name, subjects } = req.body;
 
     if (!name) {
       return res.status(400).json({ message: "Section name is required" });
@@ -627,7 +622,6 @@ export const addSection: RequestHandler = async (req, res) => {
 
     const grade = await prisma.grade.findUnique({
       where: { id: gradeId },
-      include: { subjects: { where: { isActive: true } } },
     });
 
     if (!grade) {
@@ -635,7 +629,7 @@ export const addSection: RequestHandler = async (req, res) => {
     }
 
     const existingSection = await prisma.section.findFirst({
-      where: { gradeId, name, isActive: true },
+      where: { gradeId, name },
     });
 
     if (existingSection) {
@@ -644,42 +638,65 @@ export const addSection: RequestHandler = async (req, res) => {
 
     const result = await prisma.$transaction(async (tx) => {
       const section = await tx.section.create({
-        data: { name, gradeId, isActive: true },
+        data: {
+          name,
+          gradeId,
+        },
       });
 
-      // Assign specified subjects or all grade subjects
-      const subjectsToAssign = subjectNames && subjectNames.length > 0
-        ? grade.subjects.filter(gs => 
-            subjectNames.some((sn: string) => sn.toLowerCase() === gs.name.toLowerCase())
-          )
-        : grade.subjects; // Default: all grade subjects
+      // If subjects provided, assign them
+      const sectionSubjects: any[] = [];
+      if (subjects && Array.isArray(subjects) && subjects.length > 0) {
+        for (const subjectName of subjects) {
+          const schoolSubject = await tx.schoolSubject.findFirst({
+            where: {
+              schoolId: grade.schoolId,
+              name: { equals: subjectName.trim(), mode: 'insensitive' },
+            },
+          });
 
-      const sectionSubjects = [];
-      for (const gradeSubject of subjectsToAssign) {
-        const ss = await tx.sectionSubject.create({
-          data: {
-            sectionId: section.id,
-            gradeSubjectId: gradeSubject.id,
-            isActive: true,
-          },
-        });
-        sectionSubjects.push({ ...ss, name: gradeSubject.name });
+          if (schoolSubject) {
+            const sectionSubject = await tx.sectionSubject.create({
+              data: {
+                sectionId: section.id,
+                schoolSubjectId: schoolSubject.id,
+              },
+            });
+            sectionSubjects.push({ ...sectionSubject, name: schoolSubject.name });
+          }
+        }
       }
 
       return { section, subjects: sectionSubjects };
     });
 
+    await logAudit({
+      action: "CREATE_SECTION",
+      actorId: req.user!.userId,
+      actorRole: req.user!.role as Role,
+      actorEmail: req.user!.email,
+      entity: "Section",
+      entityId: result.section.id,
+      metadata: {
+        sectionName: result.section.name,
+        gradeId,
+        subjectsCount: result.subjects.length,
+      },
+    });
+
     res.status(201).json({
-      id: result.section.id,
-      name: result.section.name,
+      ...result.section,
       subjects: result.subjects.map(s => ({ id: s.id, name: s.name })),
     });
   } catch (error) {
-    console.error("Add section error:", error);
-    res.status(500).json({ message: "Failed to add section" });
+    console.error("Create section error:", error);
+    res.status(500).json({ message: "Failed to create section" });
   }
 };
 
+/**
+ * Update a section
+ */
 export const updateSection: RequestHandler = async (req, res) => {
   try {
     const { sectionId } = req.params;
@@ -694,22 +711,33 @@ export const updateSection: RequestHandler = async (req, res) => {
     }
 
     if (name && name !== existingSection.name) {
-      const nameConflict = await prisma.section.findFirst({
+      const nameExists = await prisma.section.findFirst({
         where: {
           gradeId: existingSection.gradeId,
           name,
           id: { not: sectionId },
-          isActive: true,
         },
       });
-      if (nameConflict) {
-        return res.status(409).json({ message: "A section with this name already exists" });
+      if (nameExists) {
+        return res.status(409).json({ message: "Section name already exists in this grade" });
       }
     }
 
     const updatedSection = await prisma.section.update({
       where: { id: sectionId },
-      data: { name },
+      data: {
+        ...(name !== undefined && { name }),
+      },
+    });
+
+    await logAudit({
+      action: "UPDATE_SECTION",
+      actorId: req.user!.userId,
+      actorRole: req.user!.role as Role,
+      actorEmail: req.user!.email,
+      entity: "Section",
+      entityId: sectionId,
+      metadata: { changes: { name } },
     });
 
     res.json(updatedSection);
@@ -719,14 +747,38 @@ export const updateSection: RequestHandler = async (req, res) => {
   }
 };
 
+/**
+ * Delete a section
+ */
 export const deleteSection: RequestHandler = async (req, res) => {
   try {
     const { sectionId } = req.params;
 
-    const section = await prisma.section.findUnique({ where: { id: sectionId } });
+    const section = await prisma.section.findUnique({
+      where: { id: sectionId },
+      include: {
+        _count: {
+          select: {
+            sectionSubjects: true,
+            classTutors: true,
+          },
+        },
+      },
+    });
 
     if (!section) {
       return res.status(404).json({ message: "Section not found" });
+    }
+
+    const totalAssignments = section._count.sectionSubjects + section._count.classTutors;
+    if (totalAssignments > 0) {
+      const { force } = req.query;
+      if (force !== "true") {
+        return res.status(400).json({
+          message: `Section has ${section._count.sectionSubjects} subject assignments and ${section._count.classTutors} class tutors. Use ?force=true to delete anyway.`,
+          hasAssignments: true,
+        });
+      }
     }
 
     await prisma.section.delete({ where: { id: sectionId } });
@@ -748,172 +800,70 @@ export const deleteSection: RequestHandler = async (req, res) => {
   }
 };
 
-/* ================= GRADE SUBJECT MANAGEMENT (Master List) ================= */
-
-export const addSubjectToGrade: RequestHandler = async (req, res) => {
-  try {
-    const { gradeId } = req.params;
-    const { name } = req.body;
-
-    if (!name) {
-      return res.status(400).json({ message: "Subject name is required" });
-    }
-
-    const grade = await prisma.grade.findUnique({ where: { id: gradeId } });
-
-    if (!grade) {
-      return res.status(404).json({ message: "Grade not found" });
-    }
-
-    const existingSubject = await prisma.gradeSubject.findFirst({
-      where: { gradeId, name: { equals: name, mode: 'insensitive' } },
-    });
-
-    if (existingSubject) {
-      if (existingSubject.isActive) {
-        return res.status(409).json({ message: "Subject already exists in this grade" });
-      } else {
-        // Reactivate
-        const reactivated = await prisma.gradeSubject.update({
-          where: { id: existingSubject.id },
-          data: { isActive: true },
-        });
-        return res.json({ id: reactivated.id, name: reactivated.name, reactivated: true });
-      }
-    }
-
-    const subject = await prisma.gradeSubject.create({
-      data: { name: name.trim(), gradeId, isActive: true },
-    });
-
-    res.status(201).json({ id: subject.id, name: subject.name });
-  } catch (error) {
-    console.error("Add subject to grade error:", error);
-    res.status(500).json({ message: "Failed to add subject" });
-  }
-};
-
-export const deleteSubjectFromGrade: RequestHandler = async (req, res) => {
-  try {
-    const { subjectId } = req.params;
-
-    const subject = await prisma.gradeSubject.findUnique({
-      where: { id: subjectId },
-    });
-
-    if (!subject) {
-      return res.status(404).json({ message: "Subject not found" });
-    }
-
-    await prisma.$transaction(async (tx) => {
-      await tx.gradeSubject.update({
-        where: { id: subjectId },
-        data: { isActive: false },
-      });
-      // Also remove from all sections
-      await tx.sectionSubject.updateMany({
-        where: { gradeSubjectId: subjectId },
-        data: { isActive: false },
-      });
-    });
-
-    res.json({ message: "Subject deleted from grade and all sections" });
-  } catch (error) {
-    console.error("Delete subject from grade error:", error);
-    res.status(500).json({ message: "Failed to delete subject" });
-  }
-};
-
-export const getGradeSubjects: RequestHandler = async (req, res) => {
-  try {
-    const { gradeId } = req.params;
-
-    const subjects = await prisma.gradeSubject.findMany({
-      where: { gradeId, isActive: true },
-      orderBy: { name: 'asc' },
-    });
-
-    res.json(subjects.map(s => ({ id: s.id, name: s.name })));
-  } catch (error) {
-    console.error("Get grade subjects error:", error);
-    res.status(500).json({ message: "Failed to fetch subjects" });
-  }
-};
-
-/* ================= SECTION SUBJECT MANAGEMENT ================= */
+/* ================= SUBJECT MANAGEMENT ================= */
 
 /**
- * Assign a grade subject to a section
+ * Add subject to a section
  * POST /grades/:gradeId/sections/:sectionId/subjects
- * Body: { subjectId: string } OR { subjectName: string }
+ * Body: { subjectName?: string, subjectId?: string }
  */
 export const addSubjectToSection: RequestHandler = async (req, res) => {
   try {
     const { gradeId, sectionId } = req.params;
-    const { subjectId, subjectName } = req.body;
+    const { subjectName, subjectId } = req.body;
 
-    if (!subjectId && !subjectName) {
-      return res.status(400).json({ message: "subjectId or subjectName is required" });
+    if (!subjectName && !subjectId) {
+      return res.status(400).json({ message: "Either subjectName or subjectId is required" });
     }
 
     const section = await prisma.section.findFirst({
       where: { id: sectionId, gradeId },
+      include: { grade: true },
     });
 
     if (!section) {
       return res.status(404).json({ message: "Section not found in this grade" });
     }
 
-    // Find the grade subject
-    let gradeSubject;
+    // Find the school subject
+    let schoolSubject;
     if (subjectId) {
-      gradeSubject = await prisma.gradeSubject.findFirst({
-        where: { id: subjectId, gradeId, isActive: true },
+      schoolSubject = await prisma.schoolSubject.findFirst({
+        where: { id: subjectId, schoolId: section.grade.schoolId },
       });
     } else {
-      gradeSubject = await prisma.gradeSubject.findFirst({
-        where: { gradeId, name: { equals: subjectName, mode: 'insensitive' }, isActive: true },
+      schoolSubject = await prisma.schoolSubject.findFirst({
+        where: { 
+          schoolId: section.grade.schoolId, 
+          name: { equals: subjectName, mode: 'insensitive' }, 
+        },
       });
     }
 
-    if (!gradeSubject) {
-      return res.status(404).json({ message: "Subject not found in this grade's master list" });
+    if (!schoolSubject) {
+      return res.status(404).json({ message: "Subject not found in school's master list" });
     }
 
     // Check if already assigned
     const existing = await prisma.sectionSubject.findFirst({
-      where: { sectionId, gradeSubjectId: gradeSubject.id },
+      where: { sectionId, schoolSubjectId: schoolSubject.id },
     });
 
     if (existing) {
-      if (existing.isActive) {
-        return res.status(409).json({ message: "Subject already assigned to this section" });
-      }
-      // Reactivate
-      const reactivated = await prisma.sectionSubject.update({
-        where: { id: existing.id },
-        data: { isActive: true },
-      });
-      return res.json({ 
-        id: reactivated.id, 
-        gradeSubjectId: gradeSubject.id,
-        name: gradeSubject.name, 
-        reactivated: true 
-      });
+      return res.status(409).json({ message: "Subject already assigned to this section" });
     }
 
     const sectionSubject = await prisma.sectionSubject.create({
       data: {
         sectionId,
-        gradeSubjectId: gradeSubject.id,
-        isActive: true,
+        schoolSubjectId: schoolSubject.id,
       },
     });
 
     res.status(201).json({
       id: sectionSubject.id,
-      gradeSubjectId: gradeSubject.id,
-      name: gradeSubject.name,
+      schoolSubjectId: schoolSubject.id,
+      name: schoolSubject.name,
     });
   } catch (error) {
     console.error("Add subject to section error:", error);
@@ -931,21 +881,20 @@ export const removeSubjectFromSection: RequestHandler = async (req, res) => {
 
     const sectionSubject = await prisma.sectionSubject.findUnique({
       where: { id: sectionSubjectId },
-      include: { gradeSubject: true },
+      include: { schoolSubject: true },
     });
 
     if (!sectionSubject) {
       return res.status(404).json({ message: "Section subject not found" });
     }
 
-    await prisma.sectionSubject.update({
+    await prisma.sectionSubject.delete({
       where: { id: sectionSubjectId },
-      data: { isActive: false },
     });
 
     res.json({ 
       message: "Subject removed from section",
-      removedSubject: sectionSubject.gradeSubject.name,
+      removedSubject: sectionSubject.schoolSubject.name,
     });
   } catch (error) {
     console.error("Remove subject from section error:", error);
@@ -962,23 +911,22 @@ export const getSectionSubjects: RequestHandler = async (req, res) => {
     const { sectionId } = req.params;
 
     const sectionSubjects = await prisma.sectionSubject.findMany({
-      where: { sectionId, isActive: true },
+      where: { sectionId },
       include: {
-        gradeSubject: true,
+        schoolSubject: true,
         tutorAssignments: {
-          where: { isActive: true },
           include: {
             tutor: { select: { id: true, name: true, email: true } },
           },
         },
       },
-      orderBy: { gradeSubject: { name: 'asc' } },
+      orderBy: { schoolSubject: { name: 'asc' } },
     });
 
     res.json(sectionSubjects.map(ss => ({
       id: ss.id,
-      gradeSubjectId: ss.gradeSubjectId,
-      name: ss.gradeSubject.name,
+      schoolSubjectId: ss.schoolSubjectId,
+      name: ss.schoolSubject.name,
       tutor: ss.tutorAssignments[0]?.tutor || null,
       tutors: ss.tutorAssignments.map(ta => ta.tutor),
     })));
@@ -1004,19 +952,20 @@ export const updateSectionSubjects: RequestHandler = async (req, res) => {
 
     const section = await prisma.section.findFirst({
       where: { id: sectionId, gradeId },
+      include: { grade: true },
     });
 
     if (!section) {
       return res.status(404).json({ message: "Section not found in this grade" });
     }
 
-    const gradeSubjects = await prisma.gradeSubject.findMany({
-      where: { gradeId, isActive: true },
+    const schoolSubjects = await prisma.schoolSubject.findMany({
+      where: { schoolId: section.grade.schoolId },
     });
 
     const currentSectionSubjects = await prisma.sectionSubject.findMany({
-      where: { sectionId, isActive: true },
-      include: { gradeSubject: true },
+      where: { sectionId },
+      include: { schoolSubject: true },
     });
 
     const result = await prisma.$transaction(async (tx) => {
@@ -1024,46 +973,33 @@ export const updateSectionSubjects: RequestHandler = async (req, res) => {
       const removed: string[] = [];
 
       const newSubjectNamesLower = subjectNames.map((n: string) => n.toLowerCase());
-      const currentSubjectNamesLower = currentSectionSubjects.map(ss => ss.gradeSubject.name.toLowerCase());
+      const currentSubjectNamesLower = currentSectionSubjects.map(ss => ss.schoolSubject.name.toLowerCase());
 
       // Add new subjects
       for (const subjectName of subjectNames) {
         if (!currentSubjectNamesLower.includes(subjectName.toLowerCase())) {
-          const gradeSubject = gradeSubjects.find(
+          const schoolSubject = schoolSubjects.find(
             gs => gs.name.toLowerCase() === subjectName.toLowerCase()
           );
-          if (gradeSubject) {
-            // Check if exists but inactive
-            const existing = await tx.sectionSubject.findFirst({
-              where: { sectionId, gradeSubjectId: gradeSubject.id },
+          if (schoolSubject) {
+            await tx.sectionSubject.create({
+              data: {
+                sectionId,
+                schoolSubjectId: schoolSubject.id,
+              },
             });
-            if (existing) {
-              await tx.sectionSubject.update({
-                where: { id: existing.id },
-                data: { isActive: true },
-              });
-            } else {
-              await tx.sectionSubject.create({
-                data: {
-                  sectionId,
-                  gradeSubjectId: gradeSubject.id,
-                  isActive: true,
-                },
-              });
-            }
-            added.push(gradeSubject.name);
+            added.push(schoolSubject.name);
           }
         }
       }
 
       // Remove subjects not in new list
       for (const ss of currentSectionSubjects) {
-        if (!newSubjectNamesLower.includes(ss.gradeSubject.name.toLowerCase())) {
-          await tx.sectionSubject.update({
+        if (!newSubjectNamesLower.includes(ss.schoolSubject.name.toLowerCase())) {
+          await tx.sectionSubject.delete({
             where: { id: ss.id },
-            data: { isActive: false },
           });
-          removed.push(ss.gradeSubject.name);
+          removed.push(ss.schoolSubject.name);
         }
       }
 
@@ -1072,16 +1008,16 @@ export const updateSectionSubjects: RequestHandler = async (req, res) => {
 
     // Fetch updated subjects
     const updatedSubjects = await prisma.sectionSubject.findMany({
-      where: { sectionId, isActive: true },
-      include: { gradeSubject: true },
-      orderBy: { gradeSubject: { name: 'asc' } },
+      where: { sectionId },
+      include: { schoolSubject: true },
+      orderBy: { schoolSubject: { name: 'asc' } },
     });
 
     res.json({
       subjects: updatedSubjects.map(ss => ({
         id: ss.id,
-        gradeSubjectId: ss.gradeSubjectId,
-        name: ss.gradeSubject.name,
+        schoolSubjectId: ss.schoolSubjectId,
+        name: ss.schoolSubject.name,
       })),
       changes: result,
     });
@@ -1095,17 +1031,15 @@ export const getSchoolSubjects: RequestHandler = async (req, res) => {
   try {
     const { schoolId } = req.params;
 
-    const subjects = await prisma.gradeSubject.findMany({
+    const subjects = await prisma.schoolSubject.findMany({
       where: {
-        grade: { schoolId },
-        isActive: true,
+        schoolId,
       },
-      select: { name: true },
-      distinct: ['name'],
+      select: { id: true, name: true },
       orderBy: { name: 'asc' },
     });
 
-    res.json(subjects.map(s => s.name));
+    res.json(subjects);
   } catch (error) {
     console.error("Get school subjects error:", error);
     res.status(500).json({ message: "Failed to fetch subjects" });

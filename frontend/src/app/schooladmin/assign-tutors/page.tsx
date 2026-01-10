@@ -197,8 +197,12 @@ export default function SchoolAdminSubjectTutorsPage() {
     try {
       setActionLoading(true);
       const payload = { tutorId, assignments: currentAssignments };
+      
+      // Both create and update use the same endpoint - smartAssignTutor handles both
       if (editingAssignmentId) {
-        await api.put(`/schools/${schoolId}/assignments/${editingAssignmentId}`, payload);
+        // For update, first delete old assignments then create new ones
+        // Or just use PUT which also uses smartAssignTutor
+        await api.put(`/schools/${schoolId}/assignments`, payload);
         showToast("Assignment updated successfully");
       } else {
         await api.post(`/schools/${schoolId}/assignments`, payload);
@@ -207,7 +211,7 @@ export default function SchoolAdminSubjectTutorsPage() {
       closeModal();
       loadData();
     } catch (err: any) {
-      const errorMsg = err.response?.data?.message || "Failed to assign tutor";
+      const errorMsg = err.response?.data?.message || err.response?.data?.errors?.join(", ") || "Failed to assign tutor";
       showToast(errorMsg, "error");
       setValidationErrors({ general: errorMsg });
     } finally {
@@ -219,7 +223,8 @@ export default function SchoolAdminSubjectTutorsPage() {
     if (!deleteConfirm.id) return;
     try {
       setActionLoading(true);
-      await api.delete(`/schools/${schoolId}/assignments/${deleteConfirm.id}`);
+      // Delete all assignments for this tutor
+      await api.delete(`/schools/${schoolId}/assignments/tutor/${deleteConfirm.id}`);
       showToast("Assignment deleted successfully");
       setDeleteConfirm({ isOpen: false, id: null, name: "" });
       loadData();
@@ -274,7 +279,7 @@ export default function SchoolAdminSubjectTutorsPage() {
                 <p className="text-sm text-gray-400">Assign tutors to grades, sections and subjects</p>
               </div>
             </div>
-            <button onClick={() => { setEditingAssignmentId(null); setTutorId(""); setCurrentAssignments({}); setExpandedGrade(null); setExpandedSection(null); setValidationErrors({}); setIsModalOpen(true); }} className="inline-flex items-center gap-2 rounded-lg bg-white hover:bg-gray-100 px-4 py-2.5 text-sm font-medium text-gray-900 transition-colors">
+            <button onClick={() => { setEditingAssignmentId(null); setTutorId(""); setCurrentAssignments({}); setExpandedGrade(null); setExpandedSection(null); setValidationErrors({}); setIsModalOpen(true); }} className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors">
               <Plus className="h-4 w-4" />
               Assign Tutor
             </button>

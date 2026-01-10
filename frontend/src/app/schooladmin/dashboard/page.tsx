@@ -88,12 +88,15 @@ export default function SchoolAdminDashboard() {
       
       setSchoolId(userSchoolId);
       
+      // Use the correct path parameter route from school-stats.routes.ts
       const res = await api.get(`/schools/${userSchoolId}/dashboard`);
       const data = res.data;
       setSchool(data.school);
       setStats(data.stats);
       setGrades(data.grades || []);
+      
     } catch (err) {
+      console.error('Dashboard load error:', err);
       showToast("Failed to load school data", "error");
     } finally {
       setLoading(false);
@@ -269,7 +272,7 @@ export default function SchoolAdminDashboard() {
                         >
                           <div className="flex items-center gap-3">
                             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white border border-gray-200 text-sm font-medium text-gray-700">
-                              {section.name}
+                              {section.name.charAt(0).toUpperCase()}
                             </div>
                             <div className="text-left">
                               <p className="text-xs text-gray-500">Section</p>

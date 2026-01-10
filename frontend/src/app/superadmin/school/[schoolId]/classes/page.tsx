@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 
 interface SectionSubject {
   id: string;
-  gradeSubjectId: string;
+  schoolSubjectId: string; // Changed from gradeSubjectId
   name: string;
 }
 
@@ -21,7 +21,7 @@ interface Grade {
   id: string;
   name: string;
   order: number;
-  subjects: { id: string; name: string }[];
+  availableSubjects: { id: string; name: string }[]; // School-wide subjects
   sections: Section[];
 }
 
@@ -46,6 +46,7 @@ export default function ClassesPage() {
 
   const [loading, setLoading] = useState(true);
   const [grades, setGrades] = useState<Grade[]>([]);
+  const [schoolSubjects, setSchoolSubjects] = useState<{ id: string; name: string }[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [editingGrade, setEditingGrade] = useState<Grade | null>(null);
@@ -77,11 +78,26 @@ export default function ClassesPage() {
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 5000);
   };
 
+  const loadSchoolSubjects = async () => {
+    try {
+      const res = await api.get(`/schools/${schoolId}/subjects`);
+      setSchoolSubjects(res.data || []);
+      return res.data || [];
+    } catch (error) {
+      console.error("Failed to load school subjects:", error);
+      // Don't show toast - subjects might not exist yet for new schools
+      return [];
+    }
+  };
+
   const loadData = async () => {
     try {
       setLoading(true);
-      const res = await api.get(`/schools/${schoolId}/grades`);
+      // Add timestamp to bust cache and force fresh data
+      const timestamp = new Date().getTime();
+      const res = await api.get(`/schools/${schoolId}/grades?_t=${timestamp}`);
       setGrades(res.data || []);
+      await loadSchoolSubjects();
     } catch {
       showToast("Failed to load classes", "error");
     } finally {
@@ -93,17 +109,57 @@ export default function ClassesPage() {
     if (schoolId) loadData();
   }, [schoolId]);
 
-  const openCreateModal = () => {
-    setEditingGrade(null);
-    setClassName("");
-    setSections([{ name: "Section 1" }]);
-    setSectionSubjects({ "Section 1": [] });
-    setNewSubjectInputs({});
-    setValidationErrors({});
-    setIsModalOpen(true);
+  const openCreateModal = async () => {
+    // Show loading while we fetch subjects
+    setActionLoading(true);
+    
+    try {
+      // Ensure school subjects are loaded first
+      let subjectsToUse = schoolSubjects;
+      if (schoolSubjects.length === 0) {
+        console.log('Loading school subjects before opening modal...');
+        subjectsToUse = await loadSchoolSubjects();
+        console.log('Loaded subjects:', subjectsToUse);
+      }
+      
+      setEditingGrade(null);
+      setClassName("");
+      setSections([{ name: "Section 1" }]);
+      
+      // Initialize with all school subjects as UNCHECKED (user chooses which to assign)
+      const initialSubjects = subjectsToUse.map(s => ({
+        name: s.name,
+        isEditing: false,
+        editValue: s.name,
+        isSelected: false, // ☐ UNCHECKED - user must check to assign
+      }));
+      
+      console.log('Initial subjects for modal:', initialSubjects);
+      setSectionSubjects({ "Section 1": initialSubjects });
+      setNewSubjectInputs({});
+      setValidationErrors({});
+      setIsModalOpen(true);
+    } catch (error) {
+      console.error('Error opening create modal:', error);
+      showToast('Failed to load subjects', 'error');
+    } finally {
+      setActionLoading(false);
+    }
   };
 
-  const openEditModal = (grade: Grade) => {
+  const openEditModal = async (grade: Grade) => {
+    console.log('=== OPENING EDIT MODAL ===');
+    console.log('Grade data:', grade);
+    
+    // ALWAYS load all school subjects (not grade-specific ones)
+    let currentSchoolSubjects = schoolSubjects;
+    if (schoolSubjects.length === 0) {
+      console.log('Loading school subjects...');
+      currentSchoolSubjects = await loadSchoolSubjects();
+    }
+    
+    console.log('School subjects to show:', currentSchoolSubjects);
+    
     setEditingGrade(grade);
     setClassName(grade.name);
 
@@ -113,15 +169,29 @@ export default function ClassesPage() {
     }));
     setSections(sectionObjects);
 
+    // Build subjects map for each section
     const subjectsMap: Record<string, SubjectItem[]> = {};
+    
     grade.sections.forEach((section) => {
-      subjectsMap[section.name] = section.subjects.map((s) => ({
-        name: typeof s === "string" ? s : s.name,
+      // Get subjects currently assigned to this section
+      const assignedSubjectNames = section.subjects.map((s) => 
+        typeof s === "string" ? s : s.name
+      );
+
+      console.log(`Section "${section.name}" - Assigned subjects:`, assignedSubjectNames);
+
+      // Show ALL school subjects, mark assigned ones as checked
+      subjectsMap[section.name] = currentSchoolSubjects.map((schoolSubject) => ({
+        name: schoolSubject.name,
         isEditing: false,
-        editValue: typeof s === "string" ? s : s.name,
-        isSelected: true,
+        editValue: schoolSubject.name,
+        isSelected: assignedSubjectNames.includes(schoolSubject.name), // Checked if assigned
       }));
+      
+      console.log(`Section "${section.name}" - All subjects with states:`, subjectsMap[section.name]);
     });
+    
+    console.log('=== FINAL SUBJECTS MAP ===', subjectsMap);
     setSectionSubjects(subjectsMap);
 
     setNewSubjectInputs({});
@@ -142,11 +212,23 @@ export default function ClassesPage() {
   const addMoreSection = () => {
     const newSectionName = `Section ${sections.length + 1}`;
     setSections([...sections, { name: newSectionName }]);
-    // Copy subjects from first section
+    
+    // Copy subjects from first section (or use all school subjects if first section is empty)
     const firstSectionSubjects = sectionSubjects[sections[0]?.name] || [];
+    
+    // If first section has no subjects, initialize with all school subjects
+    const subjectsToUse = firstSectionSubjects.length > 0 
+      ? firstSectionSubjects 
+      : schoolSubjects.map(s => ({
+          name: s.name,
+          isEditing: false,
+          editValue: s.name,
+          isSelected: false,
+        }));
+    
     setSectionSubjects({
       ...sectionSubjects,
-      [newSectionName]: firstSectionSubjects.map((s) => ({ ...s, isSelected: false })),
+      [newSectionName]: subjectsToUse.map((s) => ({ ...s, isSelected: false })),
     });
   };
 
@@ -195,14 +277,42 @@ export default function ClassesPage() {
     setSectionSubjects({ ...sectionSubjects, [sectionName]: updatedSubjects });
   };
 
-  const saveSubjectEdit = (sectionName: string, subjectIndex: number) => {
+  const saveSubjectEdit = async (sectionName: string, subjectIndex: number) => {
     const subjects = sectionSubjects[sectionName] || [];
     const updatedSubjects = [...subjects];
     const newName = updatedSubjects[subjectIndex].editValue.trim();
-    if (newName) {
+    const oldName = updatedSubjects[subjectIndex].name;
+    
+    if (newName && newName !== oldName) {
+      try {
+        // Find the subject ID
+        const subjectToUpdate = schoolSubjects.find(s => s.name === oldName);
+        if (subjectToUpdate) {
+          // Update in backend
+          await api.put(`/schools/${schoolId}/subjects/${subjectToUpdate.id}`, { name: newName });
+          
+          // Update local school subjects state
+          setSchoolSubjects(prev => prev.map(s => 
+            s.id === subjectToUpdate.id ? { ...s, name: newName } : s
+          ));
+          
+          // Update all sections with this subject
+          const newSectionSubjects = { ...sectionSubjects };
+          Object.keys(newSectionSubjects).forEach(secName => {
+            newSectionSubjects[secName] = newSectionSubjects[secName].map(s => 
+              s.name === oldName ? { ...s, name: newName, editValue: newName, isEditing: false } : s
+            );
+          });
+          setSectionSubjects(newSectionSubjects);
+          
+          showToast("Subject updated successfully");
+        }
+      } catch (err: any) {
+        showToast(err.response?.data?.message || "Failed to update subject", "error");
+      }
+    } else {
       updatedSubjects[subjectIndex] = {
         ...updatedSubjects[subjectIndex],
-        name: newName,
         isEditing: false,
       };
       setSectionSubjects({ ...sectionSubjects, [sectionName]: updatedSubjects });
@@ -238,25 +348,61 @@ export default function ClassesPage() {
     });
   };
 
-  const addNewSubjectToSection = (sectionName: string) => {
+  const addNewSubjectToSection = async (sectionName: string) => {
     const newSubject = newSubjectInputs[sectionName]?.trim();
     if (!newSubject) return;
 
     const subjects = sectionSubjects[sectionName] || [];
-    const exists = subjects.some((s) => s.name.toLowerCase() === newSubject.toLowerCase());
-    if (exists) {
-      showToast("Subject already exists", "error");
+    const existsInSection = subjects.some((s) => s.name.toLowerCase() === newSubject.toLowerCase());
+    if (existsInSection) {
+      showToast("Subject already exists", "info");
       return;
     }
 
-    setSectionSubjects({
-      ...sectionSubjects,
-      [sectionName]: [
-        ...subjects,
-        { name: newSubject, isEditing: false, editValue: newSubject, isSelected: true },
-      ],
-    });
-    setNewSubjectInputs({ ...newSubjectInputs, [sectionName]: "" });
+    try {
+      // Check if subject exists in school subjects
+      const existingSchoolSubject = schoolSubjects.find(
+        s => s.name.toLowerCase() === newSubject.toLowerCase()
+      );
+
+      let subjectId = existingSchoolSubject?.id;
+
+      if (!existingSchoolSubject) {
+        // Create new school-wide subject
+        const response = await api.post(`/schools/${schoolId}/subjects`, { name: newSubject });
+        subjectId = response.data.id;
+        
+        // Update local school subjects state immediately
+        setSchoolSubjects(prev => [...prev, { id: subjectId!, name: newSubject }]);
+        showToast(`"${newSubject}" added to school subjects`, "success");
+      } else {
+        showToast(`"${newSubject}" already exists in school subjects`, "info");
+      }
+
+      // Add to all sections as UNCHECKED (user must check to assign)
+      const newSectionSubjects = { ...sectionSubjects };
+      Object.keys(newSectionSubjects).forEach(secName => {
+        const alreadyExists = newSectionSubjects[secName].some(
+          s => s.name.toLowerCase() === newSubject.toLowerCase()
+        );
+        if (!alreadyExists) {
+          newSectionSubjects[secName] = [
+            ...newSectionSubjects[secName],
+            { 
+              name: newSubject, 
+              isEditing: false, 
+              editValue: newSubject, 
+              isSelected: false // ☐ UNCHECKED - user must check to assign to section
+            },
+          ];
+        }
+      });
+      
+      setSectionSubjects(newSectionSubjects);
+      setNewSubjectInputs({ ...newSubjectInputs, [sectionName]: "" });
+    } catch (err: any) {
+      showToast(err.response?.data?.message || "Failed to add subject", "error");
+    }
   };
 
   const handleSubmit = async () => {
@@ -305,17 +451,27 @@ export default function ClassesPage() {
         })),
       };
 
+      console.log('=== SUBMITTING GRADE ===');
+      console.log('Edit mode:', !!editingGrade);
+      console.log('Payload:', JSON.stringify(payload, null, 2));
+
       if (editingGrade) {
-        await api.put(`/schools/${schoolId}/grades/${editingGrade.id}`, payload);
+        console.log('Updating grade:', editingGrade.id);
+        const response = await api.put(`/schools/${schoolId}/grades/${editingGrade.id}`, payload);
+        console.log('Update response:', response.data);
         showToast("Class updated successfully");
       } else {
-        await api.post(`/schools/${schoolId}/grades`, payload);
+        console.log('Creating new grade');
+        const response = await api.post(`/schools/${schoolId}/grades`, payload);
+        console.log('Create response:', response.data);
         showToast("Class created successfully");
       }
 
       closeModal();
       loadData();
     } catch (err: any) {
+      console.error('Submit error:', err);
+      console.error('Error response:', err.response?.data);
       showToast(err.response?.data?.message || "Failed to save class", "error");
     } finally {
       setActionLoading(false);
@@ -327,7 +483,8 @@ export default function ClassesPage() {
 
     try {
       setActionLoading(true);
-      await api.delete(`/schools/${schoolId}/grades/${deleteConfirm.id}`);
+      // Add ?force=true to delete even if grade has sections
+      await api.delete(`/schools/${schoolId}/grades/${deleteConfirm.id}?force=true`);
       showToast("Class deleted successfully");
       setDeleteConfirm({ isOpen: false, id: null, name: "" });
       loadData();
@@ -406,10 +563,11 @@ export default function ClassesPage() {
             {/* Right: Create Button */}
             <button
               onClick={openCreateModal}
-              className="inline-flex items-center gap-2 rounded-lg bg-white hover:bg-gray-100 px-4 py-2.5 text-sm font-medium text-gray-900 transition-colors"
+              disabled={actionLoading}
+              className="inline-flex items-center gap-2 rounded-lg bg-white hover:bg-gray-100 px-4 py-2.5 text-sm font-medium text-gray-900 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="h-4 w-4" />
-              Create Class
+              {actionLoading ? 'Loading...' : 'Create Class'}
             </button>
           </div>
         </div>
@@ -487,10 +645,11 @@ export default function ClassesPage() {
             <p className="text-gray-500 mb-4">Start by creating your first class</p>
             <button
               onClick={openCreateModal}
-              className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800"
+              disabled={actionLoading}
+              className="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="h-4 w-4" />
-              Create First Class
+              {actionLoading ? 'Loading...' : 'Create First Class'}
             </button>
           </div>
         )}
@@ -498,7 +657,7 @@ export default function ClassesPage() {
 
       {/* Delete Confirmation Modal */}
       {deleteConfirm.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-lg">
             <h3 className="text-lg font-semibold text-gray-900 mb-2">Delete Class</h3>
             <p className="text-sm text-gray-600 mb-6">
@@ -527,7 +686,7 @@ export default function ClassesPage() {
 
       {/* Create/Edit Class Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm">
           <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl bg-white p-6 shadow-lg">
             {/* Modal Header */}
             <div className="mb-6 flex items-center justify-between">
@@ -602,6 +761,15 @@ export default function ClassesPage() {
                         <p className="text-xs font-medium text-gray-600 mb-3">
                           Select Subjects <span className="text-red-600">*</span>
                         </p>
+
+                        {/* Show message if no subjects exist yet */}
+                        {(sectionSubjects[section.name] || []).length === 0 && (
+                          <div className="mb-3 rounded-lg bg-blue-50 border border-blue-200 p-3">
+                            <p className="text-xs text-blue-800">
+                              💡 No subjects yet. Add your first subject below to get started!
+                            </p>
+                          </div>
+                        )}
 
                         {/* Subject List with Checkboxes */}
                         <div className="flex flex-wrap items-center gap-3 mb-3">

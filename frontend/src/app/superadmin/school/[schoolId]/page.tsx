@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus, ChevronDown, ChevronUp, Users } from "lucide-react";
+import { Plus, ChevronDown, ChevronUp, Users, ArrowLeft } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
@@ -164,24 +164,32 @@ export default function SchoolDashboard() {
       <header className="bg-gray-900 text-white">
         <div className="mx-auto max-w-6xl px-6 py-5 sm:px-8">
           <div className="flex items-center justify-between">
-            {/* Left: School Info */}
-            <div>
-              <div className="flex items-center gap-3 mb-1">
-                <h1 className="text-xl font-bold">{school?.name || "School"}</h1>
-                {school?.isActive !== false && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-green-500/20 px-2.5 py-0.5 text-xs font-medium text-green-400">
-                    <span className="h-1.5 w-1.5 rounded-full bg-green-400"></span>
-                    Active
-                  </span>
-                )}
+            {/* Left: Back Button + School Info */}
+            <div className="flex items-center gap-4">
+              <button
+                onClick={() => router.push('/superadmin/dashboard')}
+                className="flex items-center justify-center h-10 w-10 rounded-xl bg-gray-800 hover:bg-gray-700 transition-colors"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <div>
+                <div className="flex items-center gap-3 mb-1">
+                  <h1 className="text-xl font-bold">{school?.name || "School"}</h1>
+                  {school?.isActive !== false && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-green-500/20 px-2.5 py-0.5 text-xs font-medium text-green-400">
+                      <span className="h-1.5 w-1.5 rounded-full bg-green-400"></span>
+                      Active
+                    </span>
+                  )}
+                </div>
+                <p className="text-sm text-gray-400">
+                  {[
+                    school?.educationBoard,
+                    school?.district,
+                    school?.isChainedSchool ? "Chain School" : null
+                  ].filter(Boolean).join(" • ")}
+                </p>
               </div>
-              <p className="text-sm text-gray-400">
-                {[
-                  school?.educationBoard,
-                  school?.district,
-                  school?.isChainedSchool ? "Chain School" : null
-                ].filter(Boolean).join(" • ")}
-              </p>
             </div>
 
             {/* Right: Action Buttons */}
@@ -260,7 +268,7 @@ export default function SchoolDashboard() {
                         >
                           <div className="flex items-center gap-3">
                             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white border border-gray-200 text-sm font-medium text-gray-700">
-                              {section.name}
+                              {section.name.charAt(0).toUpperCase()}
                             </div>
                             <div className="text-left">
                               <p className="text-xs text-gray-500">Section</p>

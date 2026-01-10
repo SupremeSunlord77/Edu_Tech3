@@ -38,7 +38,7 @@ export const createTutor: RequestHandler = async (req, res) => {
 
     const result = await prisma.$transaction(async (tx) => {
       const tutor = await tx.tutor.create({
-        data: { name, email, phone, schoolId, isActive: true },
+        data: { name, email, phone, schoolId },
       });
 
       const user = await tx.user.create({
@@ -88,10 +88,9 @@ export const createTutor: RequestHandler = async (req, res) => {
 export const listTutors: RequestHandler = async (req, res) => {
   try {
     const { schoolId } = req.params;
-    const { isActive, search, simple } = req.query;
+    const { search, simple } = req.query;
 
     const where: any = { schoolId };
-    if (isActive !== undefined) where.isActive = isActive === "true";
     if (search) {
       where.OR = [
         { name: { contains: search as string, mode: 'insensitive' } },
@@ -114,7 +113,6 @@ export const listTutors: RequestHandler = async (req, res) => {
       where,
       include: {
         classTutorSections: {
-          where: { isActive: true },
           include: {
             section: {
               include: {
@@ -125,11 +123,10 @@ export const listTutors: RequestHandler = async (req, res) => {
         },
         // Subject assignments (per section)
         subjectAssignments: {
-          where: { isActive: true },
           include: {
             sectionSubject: {
               include: {
-                gradeSubject: true,
+                schoolSubject: true,
                 section: {
                   include: { grade: { select: { id: true, name: true } } },
                 },
@@ -139,8 +136,8 @@ export const listTutors: RequestHandler = async (req, res) => {
         },
         _count: {
           select: {
-            subjectAssignments: { where: { isActive: true } },
-            classTutorSections: { where: { isActive: true } },
+            subjectAssignments: true,
+            classTutorSections: true,
           },
         },
       },
@@ -155,7 +152,7 @@ export const listTutors: RequestHandler = async (req, res) => {
         if (!assignmentsBySection[key]) {
           assignmentsBySection[key] = [];
         }
-        assignmentsBySection[key].push(a.sectionSubject.gradeSubject.name);
+        assignmentsBySection[key].push(a.sectionSubject.schoolSubject.name);
       });
 
       return {
@@ -163,7 +160,6 @@ export const listTutors: RequestHandler = async (req, res) => {
         name: tutor.name,
         email: tutor.email,
         phone: tutor.phone,
-        isActive: tutor.isActive,
         createdAt: tutor.createdAt,
         classTutorOf: tutor.classTutorSections.map((cta) => ({
           assignmentId: cta.id,
@@ -198,7 +194,6 @@ export const getTutor: RequestHandler = async (req, res) => {
       include: {
         school: { select: { id: true, name: true, code: true } },
         classTutorSections: {
-          where: { isActive: true },
           include: {
             section: {
               include: {
@@ -208,11 +203,10 @@ export const getTutor: RequestHandler = async (req, res) => {
           },
         },
         subjectAssignments: {
-          where: { isActive: true },
           include: {
             sectionSubject: {
               include: {
-                gradeSubject: true,
+                schoolSubject: true,
                 section: {
                   include: { grade: { select: { id: true, name: true } } },
                 },
@@ -234,7 +228,7 @@ export const getTutor: RequestHandler = async (req, res) => {
       if (!assignmentsBySection[key]) {
         assignmentsBySection[key] = [];
       }
-      assignmentsBySection[key].push(a.sectionSubject.gradeSubject.name);
+      assignmentsBySection[key].push(a.sectionSubject.schoolSubject.name);
     });
 
     res.json({
@@ -242,7 +236,6 @@ export const getTutor: RequestHandler = async (req, res) => {
       name: tutor.name,
       email: tutor.email,
       phone: tutor.phone,
-      isActive: tutor.isActive,
       school: tutor.school,
       classTutorOf: tutor.classTutorSections.map(cta => ({
         assignmentId: cta.id,
@@ -267,7 +260,7 @@ export const getTutor: RequestHandler = async (req, res) => {
 export const updateTutor: RequestHandler = async (req, res) => {
   try {
     const { tutorId } = req.params;
-    const { name, email, phone, isActive } = req.body;
+    const { name, email, phone } = req.body;
 
     const existingTutor = await prisma.tutor.findUnique({ where: { id: tutorId } });
     if (!existingTutor) {
@@ -288,7 +281,6 @@ export const updateTutor: RequestHandler = async (req, res) => {
           ...(name !== undefined && { name }),
           ...(email !== undefined && { email }),
           ...(phone !== undefined && { phone }),
-          ...(isActive !== undefined && { isActive }),
         },
       });
 
@@ -312,7 +304,7 @@ export const updateTutor: RequestHandler = async (req, res) => {
       actorEmail: req.user!.email,
       entity: "Tutor",
       entityId: result.id,
-      metadata: { changes: { name, email, phone, isActive } },
+      metadata: { changes: { name, email, phone } },
     });
 
     res.json(result);

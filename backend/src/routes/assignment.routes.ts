@@ -6,6 +6,7 @@ import {
   smartAssignTutor,
   listAssignmentsGrouped,
   deleteAllTutorAssignments,
+  updateTutorAssignments,
   assignSubjectToTutor,
   listSectionAssignments,
   removeAssignment,
@@ -78,6 +79,15 @@ router.get(
   requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
   checkDuplicateAssignment
 );
+
+
+router.put(
+  "/:tutorId",
+  requireRole("SUPERADMIN", "SCHOOL_ADMIN"),
+  updateTutorAssignments  // ← Import this from controller
+);
+
+
 
 /**
  * ASSIGN SINGLE SUBJECT TO TUTOR (per section)

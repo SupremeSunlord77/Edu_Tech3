@@ -53,9 +53,10 @@ model School {
   studentCount    Int?
   educationBoard  String?
   
-  users   User[]   @relation("SchoolUsers")
-  grades  Grade[]
-  tutors  Tutor[]
+  users    User[]           @relation("SchoolUsers")
+  grades   Grade[]
+  tutors   Tutor[]
+  subjects SchoolSubject[]  // MASTER list of all subjects available for this school
 }
 
 enum Role {
@@ -73,61 +74,56 @@ model Grade {
   name      String
   schoolId  String
   order     Int
-  isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
-  school    School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school    School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   sections  Section[]
-  subjects  GradeSubject[]  // MASTER list of all subjects available for this grade
   
   @@unique([schoolId, name])
 }
 
-// MASTER subjects at Grade level - all possible subjects for this grade
-model GradeSubject {
+// MASTER subjects at School level - all possible subjects for this school
+model SchoolSubject {
   id        String   @id @default(uuid())
   name      String
-  gradeId   String
-  isActive  Boolean  @default(true)
+  schoolId  String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
-  grade            Grade            @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  school           School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   sectionSubjects  SectionSubject[] // Which sections have this subject
   
-  @@unique([gradeId, name])
+  @@unique([schoolId, name])
 }
 
 model Section {
   id           String   @id @default(uuid())
   name         String
   gradeId      String
-  isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   
   grade            Grade                  @relation(fields: [gradeId], references: [id], onDelete: Cascade)
-  sectionSubjects  SectionSubject[]       // Subjects assigned to THIS section (subset of grade subjects)
+  sectionSubjects  SectionSubject[]       // Subjects assigned to THIS section (subset of school subjects)
   classTutors      ClassTutorAssignment[]
   
   @@unique([gradeId, name])
 }
 
-// Links Section to GradeSubject - each section can have DIFFERENT subjects
+// Links Section to SchoolSubject - each section can have DIFFERENT subjects
 model SectionSubject {
-  id             String   @id @default(uuid())
-  sectionId      String
-  gradeSubjectId String
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id              String   @id @default(uuid())
+  sectionId       String
+  schoolSubjectId String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
   
   section          Section                  @relation(fields: [sectionId], references: [id], onDelete: Cascade)
-  gradeSubject     GradeSubject             @relation(fields: [gradeSubjectId], references: [id], onDelete: Cascade)
+  schoolSubject    SchoolSubject            @relation(fields: [schoolSubjectId], references: [id], onDelete: Cascade)
   tutorAssignments TutorSubjectAssignment[] // Tutors assigned to this subject in this section
   
-  @@unique([sectionId, gradeSubjectId])
+  @@unique([sectionId, schoolSubjectId])
 }
 
 // ==========================================
@@ -140,7 +136,6 @@ model Tutor {
   email     String   @unique
   phone     String
   schoolId  String
-  isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
@@ -154,7 +149,6 @@ model ClassTutorAssignment {
   id        String   @id @default(uuid())
   tutorId   String
   sectionId String
-  isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
@@ -169,7 +163,6 @@ model TutorSubjectAssignment {
   id               String   @id @default(uuid())
   tutorId          String
   sectionSubjectId String
-  isActive         Boolean  @default(true)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
   

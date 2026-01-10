@@ -297,7 +297,7 @@ export default function SubjectTutorsPage() {
                 setValidationErrors({});
                 setIsModalOpen(true);
               }}
-              className="inline-flex items-center gap-2 rounded-lg bg-white hover:bg-gray-100 px-4 py-2.5 text-sm font-medium text-gray-900 transition-colors"
+              className="inline-flex items-center gap-2 rounded-lg bg-gray-800 hover:bg-gray-700 px-4 py-2.5 text-sm font-medium text-white border border-gray-700 transition-colors"
             >
               <Plus className="h-4 w-4" />
               Assign Tutor

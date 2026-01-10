@@ -3,7 +3,7 @@ import { prisma } from "../config/database";
 
 /**
  * GET DASHBOARD SUMMARY
- * Returns grades with subjects at grade level, sections with tutor assignments
+ * Returns grades with subjects at school level, sections with tutor assignments
  */
 export const getDashboardSummary: RequestHandler = async (req, res) => {
   try {
@@ -19,18 +19,11 @@ export const getDashboardSummary: RequestHandler = async (req, res) => {
 
     const [grades, tutors, sectionCount, allSubjects] = await Promise.all([
       prisma.grade.findMany({
-        where: { schoolId, isActive: true },
+        where: { schoolId },
         include: {
-          // Grade-level subjects
-          subjects: {
-            where: { isActive: true },
-            orderBy: { name: "asc" },
-          },
           sections: {
-            where: { isActive: true },
             include: {
               classTutors: {
-                where: { isActive: true },
                 include: {
                   tutor: { select: { id: true, name: true, email: true } },
                 },
@@ -38,11 +31,9 @@ export const getDashboardSummary: RequestHandler = async (req, res) => {
               },
               // Section subjects with tutor assignments
               sectionSubjects: {
-                where: { isActive: true },
                 include: {
-                  gradeSubject: true,
+                  schoolSubject: true,
                   tutorAssignments: {
-                    where: { isActive: true },
                     include: {
                       tutor: { select: { id: true, name: true } },
                     },
@@ -57,22 +48,20 @@ export const getDashboardSummary: RequestHandler = async (req, res) => {
       }),
 
       prisma.tutor.findMany({
-        where: { schoolId, isActive: true },
+        where: { schoolId },
         select: { id: true, name: true, email: true },
         orderBy: { name: "asc" },
       }),
 
       prisma.section.count({
-        where: { grade: { schoolId }, isActive: true },
+        where: { grade: { schoolId } },
       }),
 
-      prisma.gradeSubject.findMany({
+      prisma.schoolSubject.findMany({
         where: {
-          grade: { schoolId },
-          isActive: true,
+          schoolId,
         },
-        select: { name: true },
-        distinct: ["name"],
+        select: { id: true, name: true },
         orderBy: { name: "asc" },
       }),
     ]);
@@ -82,8 +71,6 @@ export const getDashboardSummary: RequestHandler = async (req, res) => {
       name: grade.name,
       order: grade.order,
       sectionsCount: grade.sections.length,
-      // Subjects at grade level
-      subjects: grade.subjects.map(s => ({ id: s.id, name: s.name })),
       sections: grade.sections.map((section) => ({
         id: section.id,
         name: section.name,
@@ -97,8 +84,8 @@ export const getDashboardSummary: RequestHandler = async (req, res) => {
         // Subjects with tutors for this section
         subjects: section.sectionSubjects.map((ss) => ({
           id: ss.id,
-          gradeSubjectId: ss.gradeSubjectId,
-          name: ss.gradeSubject.name,
+          schoolSubjectId: ss.schoolSubjectId,
+          name: ss.schoolSubject.name,
           tutor: ss.tutorAssignments[0]?.tutor || null,
           tutors: ss.tutorAssignments.map((ta) => ta.tutor),
         })),
@@ -122,7 +109,7 @@ export const getDashboardSummary: RequestHandler = async (req, res) => {
       },
       grades: gradesFormatted,
       tutors,
-      subjects: allSubjects.map((s) => s.name),
+      subjects: allSubjects,
     });
   } catch (error) {
     console.error("Get dashboard summary error:", error);
@@ -146,9 +133,9 @@ export const getSchoolHeader: RequestHandler = async (req, res) => {
     }
 
     const [gradeCount, sectionCount, tutorCount] = await Promise.all([
-      prisma.grade.count({ where: { schoolId, isActive: true } }),
-      prisma.section.count({ where: { grade: { schoolId }, isActive: true } }),
-      prisma.tutor.count({ where: { schoolId, isActive: true } }),
+      prisma.grade.count({ where: { schoolId } }),
+      prisma.section.count({ where: { grade: { schoolId } } }),
+      prisma.tutor.count({ where: { schoolId } }),
     ]);
 
     res.json({
@@ -187,7 +174,6 @@ export const getSchoolStats: RequestHandler = async (req, res) => {
 
     const [
       tutorCount,
-      activeTutorCount,
       gradeCount,
       sectionCount,
       subjectCount,
@@ -196,23 +182,21 @@ export const getSchoolStats: RequestHandler = async (req, res) => {
       sectionsWithClassTutor,
     ] = await Promise.all([
       prisma.tutor.count({ where: { schoolId } }),
-      prisma.tutor.count({ where: { schoolId, isActive: true } }),
-      prisma.grade.count({ where: { schoolId, isActive: true } }),
-      prisma.section.count({ where: { grade: { schoolId }, isActive: true } }),
-      prisma.gradeSubject.count({
-        where: { grade: { schoolId }, isActive: true },
+      prisma.grade.count({ where: { schoolId } }),
+      prisma.section.count({ where: { grade: { schoolId } } }),
+      prisma.schoolSubject.count({
+        where: { schoolId },
       }),
       prisma.tutorSubjectAssignment.count({
-        where: { tutor: { schoolId }, isActive: true },
+        where: { tutor: { schoolId } },
       }),
       prisma.classTutorAssignment.count({
-        where: { tutor: { schoolId }, isActive: true },
+        where: { tutor: { schoolId } },
       }),
       prisma.section.count({
         where: {
           grade: { schoolId },
-          isActive: true,
-          classTutors: { some: { isActive: true } },
+          classTutors: { some: {} },
         },
       }),
     ]);
@@ -220,7 +204,6 @@ export const getSchoolStats: RequestHandler = async (req, res) => {
     res.json({
       totalStudents: school.studentCount || 0,
       totalTutors: tutorCount,
-      activeTutors: activeTutorCount,
       totalGrades: gradeCount,
       totalSections: sectionCount,
       totalSubjects: subjectCount,
