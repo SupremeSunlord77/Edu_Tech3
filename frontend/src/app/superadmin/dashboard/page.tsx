@@ -303,6 +303,14 @@ export default function SuperAdminDashboard() {
                 </button>
             </div>
 
+            {/* MANAGE REVIEWERS BUTTON */}
+            <button
+              onClick={() => router.push("/superadmin/reviewers")}
+              className="inline-flex items-center gap-2 rounded-lg bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-gray-800 transition-colors shadow-sm"
+            >
+              Manage Reviewers
+            </button>
+
             <button
                 onClick={openCreateModal}
                 className="bg-[#0f1419] hover:bg-black text-white px-5 py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm"
@@ -366,7 +374,7 @@ export default function SuperAdminDashboard() {
                 {/* EDUCATION BOARD DISPLAY - ADDED */}
                 {s.educationBoard && (
                   <div className="flex items-center gap-2 text-sm text-gray-500 mb-4">
-                    <span>🎓</span> {s.educationBoard}
+                    <span>🏢</span> {s.educationBoard}
                   </div>
                 )}
 

@@ -57,6 +57,8 @@ model School {
   grades   Grade[]
   tutors   Tutor[]
   subjects SchoolSubject[]  // MASTER list of all subjects available for this school
+  reviewerAssignments ReviewerAssignment[]
+
 }
 
 enum Role {
@@ -79,7 +81,8 @@ model Grade {
   
   school    School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   sections  Section[]
-  
+  reviewerAssignments ReviewerAssignment[]
+
   @@unique([schoolId, name])
 }
 
@@ -107,7 +110,8 @@ model Section {
   grade            Grade                  @relation(fields: [gradeId], references: [id], onDelete: Cascade)
   sectionSubjects  SectionSubject[]       // Subjects assigned to THIS section (subset of school subjects)
   classTutors      ClassTutorAssignment[]
-  
+  reviewerAssignments ReviewerAssignment[]
+
   @@unique([gradeId, name])
 }
 
@@ -170,4 +174,41 @@ model TutorSubjectAssignment {
   sectionSubject SectionSubject @relation(fields: [sectionSubjectId], references: [id], onDelete: Cascade)
   
   @@unique([tutorId, sectionSubjectId])
+}
+
+// ==========================================
+// REVIEWER MODEL
+// ==========================================
+
+model Reviewer {
+  id              String   @id @default(uuid())
+  name            String
+  email           String   @unique
+  phone           String
+  password        String
+  specializations Json     // Array of subject specializations
+  status          String   @default("active") // "active" or "inactive"
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  assignments ReviewerAssignment[]
+}
+
+model ReviewerAssignment {
+  id         String   @id @default(uuid())
+  reviewerId String
+  schoolId   String
+  gradeId    String
+  sectionId  String
+  subjects   Json     // Array of subject names
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  
+  reviewer Reviewer @relation(fields: [reviewerId], references: [id], onDelete: Cascade)
+  school   School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  grade    Grade    @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  section  Section  @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  
+  @@unique([reviewerId, schoolId, gradeId, sectionId])
 }

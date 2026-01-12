@@ -9,6 +9,7 @@ import gradeRoutes from "./routes/grade.routes";
 import assignmentRoutes from "./routes/assignment.routes";
 import schoolStatsRoutes from "./routes/school-stats.routes";
 import subjectRoutes from './routes/subject.routes';
+import reviewerRoutes from "./routes/reviewer.routes";
 
 
 const app = express();
@@ -26,6 +27,7 @@ app.use("/api/v1/schools/:schoolId/grades", gradeRoutes);
 app.use("/api/v1/schools/:schoolId/assignments", assignmentRoutes);
 app.use("/api/v1/schools", schoolStatsRoutes);
 app.use('/api/v1/schools/:schoolId/subjects', subjectRoutes);
+app.use("/api/v1/reviewers", reviewerRoutes);
 
 /* ===== HEALTH CHECK ===== */
 app.get("/", (_req, res) => {
